@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveCardActor } from "@/lib/ktap/cards";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
-import { TatumGatewayClient } from "@/lib/tatum/client";
+import { TatumGatewayClient, resolveRuntimeTatumConfig } from "@/lib/tatum/client";
 import { ensureUserWalletAssetRow } from "@/lib/tatum/ledger";
-import { STABLECOIN_REGISTRY, getTatumEnvironment } from "@/lib/tatum/registry";
+import { STABLECOIN_REGISTRY } from "@/lib/tatum/registry";
 import { redactTatumSecrets } from "@/lib/tatum/security";
 
 export async function GET(request: NextRequest) {
@@ -20,9 +20,14 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Missing userId" }, { status: 400 });
     }
 
-    const env = getTatumEnvironment();
+    const runtimeCfg = await resolveRuntimeTatumConfig();
+    const env = runtimeCfg.env;
     const supabase = getSupabaseAdmin();
-    const client = new TatumGatewayClient({ env });
+    const client = new TatumGatewayClient({
+      env,
+      apiKey: runtimeCfg.apiKey,
+      webhookBaseUrl: runtimeCfg.webhookBaseUrl,
+    });
 
     let provisioningStatus: "ACTIVE" | "PENDING" = "PENDING";
     let provisioningNote: string | null = null;
@@ -54,6 +59,8 @@ export async function GET(request: NextRequest) {
 
     if (addresses.length >= 2) {
       provisioningStatus = "ACTIVE";
+    } else if (!client.isConfigured() && !provisioningNote) {
+      provisioningNote = `Tatum ${env} API key not configured on backend server.`;
     }
 
     const [usdtAsset, usdcAsset, { data: deposits }, { data: withdrawals }, { data: transactions }] =
@@ -104,9 +111,9 @@ export async function GET(request: NextRequest) {
             minDeposit: "5.000000",
             minWithdrawal: "10.000000",
             depositAddress: usdtAddr,
-            availableBalance: usdtAsset?.available_balance ?? "0.000000",
-            pendingBalance: usdtAsset?.pending_balance ?? "0.000000",
-            reservedBalance: usdtAsset?.reserved_balance ?? "0.000000",
+            availableBalance: Number(usdtAsset?.available_balance ?? 0).toFixed(6),
+            pendingBalance: Number(usdtAsset?.pending_balance ?? 0).toFixed(6),
+            reservedBalance: Number(usdtAsset?.reserved_balance ?? 0).toFixed(6),
             explorerAddressUrl: usdtAddr ? `${reg.USDT.explorerAddressBaseUrl}${usdtAddr}` : null,
           },
           USDC: {
@@ -120,9 +127,9 @@ export async function GET(request: NextRequest) {
             minDeposit: "5.000000",
             minWithdrawal: "10.000000",
             depositAddress: usdcAddr,
-            availableBalance: usdcAsset?.available_balance ?? "0.000000",
-            pendingBalance: usdcAsset?.pending_balance ?? "0.000000",
-            reservedBalance: usdcAsset?.reserved_balance ?? "0.000000",
+            availableBalance: Number(usdcAsset?.available_balance ?? 0).toFixed(6),
+            pendingBalance: Number(usdcAsset?.pending_balance ?? 0).toFixed(6),
+            reservedBalance: Number(usdcAsset?.reserved_balance ?? 0).toFixed(6),
             explorerAddressUrl: usdcAddr ? `${reg.USDC.explorerAddressBaseUrl}${usdcAddr}` : null,
           },
         },

@@ -117,7 +117,7 @@ export const STABLECOIN_REGISTRY: Record<
       networkKey: "POLYGON",
       networkDisplayName: "Polygon Amoy Testnet (USDC)",
       standard: "ERC-20",
-      tatumChain: "polygon-amoy-testnet",
+      tatumChain: "polygon-amoy",
       smartWalletChain: "eip155:80002" as WalletChain,
       evmChainId: 80002,
       contractAddress: "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582",

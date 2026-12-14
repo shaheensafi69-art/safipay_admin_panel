@@ -9,11 +9,22 @@ import {
 } from "./registry";
 import {
   decryptServerSecret,
+  decryptVaultCredential,
   encryptServerSecret,
   redactTatumSecrets,
 } from "./security";
 
 export const TATUM_API_BASE = "https://api.tatum.io";
+
+export interface RuntimeTatumConfig {
+  env: SafiCryptoEnv;
+  apiKey: string;
+  testnetApiKey: string;
+  mainnetApiKey: string;
+  webhookSecret: string;
+  webhookBaseUrl: string;
+  source: "env" | "vault" | "unconfigured";
+}
 
 export function getTatumApiKey(env: SafiCryptoEnv = getTatumEnvironment()): string {
   const key =
@@ -25,6 +36,74 @@ export function getTatumApiKey(env: SafiCryptoEnv = getTatumEnvironment()): stri
 
 export function getTatumWebhookSecret(): string {
   return (process.env.TATUM_WEBHOOK_HMAC_SECRET || "").trim();
+}
+
+/**
+ * Resolves live Tatum credentials:
+ * 1) Server process.env takes top priority.
+ * 2) Falls back to AES-256-GCM encrypted service_role table `wallet_provider_credentials`.
+ */
+export async function resolveRuntimeTatumConfig(): Promise<RuntimeTatumConfig> {
+  const envTestKey = (process.env.TATUM_TESTNET_API_KEY || "").trim();
+  const envMainKey = (process.env.TATUM_MAINNET_API_KEY || "").trim();
+  const envHook = (process.env.TATUM_WEBHOOK_HMAC_SECRET || "").trim();
+  const envBase = (
+    process.env.SAFIPAY_PUBLIC_WEBHOOK_BASE_URL ||
+    "https://bustling-pink-squid-88.hostingersite.com"
+  ).trim();
+  let env = getTatumEnvironment();
+  let testnetApiKey = envTestKey && !envTestKey.startsWith("PENDING_") ? envTestKey : "";
+  let mainnetApiKey = envMainKey && !envMainKey.startsWith("PENDING_") ? envMainKey : "";
+  let webhookSecret = envHook && !envHook.startsWith("PENDING_") ? envHook : "";
+  let webhookBaseUrl = envBase;
+  let source: "env" | "vault" | "unconfigured" =
+    (env === "mainnet" ? mainnetApiKey : testnetApiKey) ? "env" : "unconfigured";
+
+  if (!testnetApiKey || !mainnetApiKey || !webhookSecret) {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data: cred } = await supabase
+        .from("wallet_provider_credentials")
+        .select("*")
+        .eq("id", "tatum_default")
+        .maybeSingle();
+
+      if (cred) {
+        if (cred.environment === "mainnet" || cred.environment === "testnet") {
+          env = cred.environment;
+        }
+        if (!testnetApiKey && cred.encrypted_testnet_api_key) {
+          testnetApiKey = decryptVaultCredential(String(cred.encrypted_testnet_api_key));
+          source = source === "env" ? "env" : "vault";
+        }
+        if (!mainnetApiKey && cred.encrypted_mainnet_api_key) {
+          mainnetApiKey = decryptVaultCredential(String(cred.encrypted_mainnet_api_key));
+          source = source === "env" ? "env" : "vault";
+        }
+        if (!webhookSecret && cred.encrypted_webhook_hmac_secret) {
+          webhookSecret = decryptVaultCredential(String(cred.encrypted_webhook_hmac_secret));
+        }
+        if (!process.env.SAFIPAY_PUBLIC_WEBHOOK_BASE_URL && cred.public_webhook_base_url) {
+          webhookBaseUrl = String(cred.public_webhook_base_url);
+        }
+      }
+    } catch {
+      // Table may not exist before migration or decryption failed; keep env values
+    }
+  }
+
+  const activeKey = env === "mainnet" ? mainnetApiKey : testnetApiKey;
+  if (!activeKey) source = "unconfigured";
+
+  return {
+    env,
+    apiKey: activeKey,
+    testnetApiKey,
+    mainnetApiKey,
+    webhookSecret,
+    webhookBaseUrl: webhookBaseUrl.replace(/\/+$/, ""),
+    source,
+  };
 }
 
 export interface TatumTxVerification {
@@ -44,16 +123,32 @@ export class TatumGatewayClient {
   private readonly env: SafiCryptoEnv;
   private readonly apiKey: string;
   private readonly fetchFn: typeof fetch;
+  private readonly webhookBaseUrl: string;
   private sdkPromise: Promise<TatumWalletsSdk> | null = null;
 
   constructor(opts?: {
     env?: SafiCryptoEnv;
     apiKey?: string;
+    webhookBaseUrl?: string;
     fetchImpl?: typeof fetch;
   }) {
     this.env = opts?.env ?? getTatumEnvironment();
     this.apiKey = opts?.apiKey ?? getTatumApiKey(this.env);
+    this.webhookBaseUrl = (
+      opts?.webhookBaseUrl ||
+      process.env.SAFIPAY_PUBLIC_WEBHOOK_BASE_URL ||
+      "https://bustling-pink-squid-88.hostingersite.com"
+    ).replace(/\/+$/, "");
     this.fetchFn = opts?.fetchImpl ?? fetch;
+  }
+
+  static async fromRuntimeConfig(): Promise<TatumGatewayClient> {
+    const cfg = await resolveRuntimeTatumConfig();
+    return new TatumGatewayClient({
+      env: cfg.env,
+      apiKey: cfg.apiKey,
+      webhookBaseUrl: cfg.webhookBaseUrl,
+    });
   }
 
   private async getSdk(): Promise<TatumWalletsSdk> {
@@ -188,7 +283,7 @@ export class TatumGatewayClient {
         });
         tatumClientId = String(createdClient.id || "");
         const sessionToken = String(
-          createdClient.clientSessionToken || createdClient.clientApiKey || ""
+          createdClient.clientApiKey || createdClient.clientSessionToken || ""
         );
         if (!tatumClientId || !sessionToken) {
           throw new Error("Tatum custodian.createClient did not return client credentials.");
@@ -247,10 +342,7 @@ export class TatumGatewayClient {
       }
 
       // Create notification subscriptions on both chains cleanly
-      const appBaseUrl = (
-        process.env.SAFIPAY_PUBLIC_WEBHOOK_BASE_URL ||
-        "https://bustling-pink-squid-88.hostingersite.com"
-      ).replace(/\/+$/, "");
+      const appBaseUrl = this.webhookBaseUrl;
 
       const [tronSubId, polySubId] = await Promise.all([
         this.ensureAddressSubscription(
@@ -447,7 +539,10 @@ export class TatumGatewayClient {
     });
 
     const rpcSlug = cfg.tatumChain;
-    const rpcUrl = `https://${rpcSlug}.gateway.tatum.io`;
+    const rpcUrl =
+      params.network === "TRON"
+        ? `https://api.portalhq.io/rpc/v1/tron/${this.env === "mainnet" ? "mainnet" : "nile"}`
+        : `https://${rpcSlug}.gateway.tatum.io/${this.apiKey}`;
 
     const result = await clientSdk.sendAssets({
       body: {

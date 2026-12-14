@@ -9,12 +9,16 @@ function getShareEncryptionKey(): Buffer {
   return crypto.createHash("sha256").update(raw, "utf8").digest();
 }
 
-/**
- * Encrypts sensitive MPC shares / tokens server-side with AES-256-GCM.
- * Never persisted in plaintext and never exposed to client bundles.
- */
-export function encryptServerSecret(plaintext: string): string {
-  const key = getShareEncryptionKey();
+function getSharedVaultKey(): Buffer {
+  const raw =
+    process.env.TATUM_SHARE_ENCRYPTION_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.ADMIN_SESSION_SECRET ||
+    "safipay-tatum-vault-dev-key";
+  return crypto.createHash("sha256").update(raw, "utf8").digest();
+}
+
+function encryptWithKey(plaintext: string, key: Buffer): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
@@ -22,18 +26,37 @@ export function encryptServerSecret(plaintext: string): string {
   return `v1:${iv.toString("base64")}:${tag.toString("base64")}:${ciphertext.toString("base64")}`;
 }
 
-export function decryptServerSecret(envelope: string): string {
+function decryptWithKey(envelope: string, key: Buffer): string {
   const parts = (envelope || "").split(":");
   if (parts.length !== 4 || parts[0] !== "v1") {
     throw new Error("Invalid encrypted MPC share envelope");
   }
-  const key = getShareEncryptionKey();
   const iv = Buffer.from(parts[1], "base64");
   const tag = Buffer.from(parts[2], "base64");
   const ciphertext = Buffer.from(parts[3], "base64");
   const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+}
+
+/**
+ * Encrypts sensitive MPC shares / tokens server-side with AES-256-GCM.
+ * Never persisted in plaintext and never exposed to client bundles.
+ */
+export function encryptServerSecret(plaintext: string): string {
+  return encryptWithKey(plaintext, getShareEncryptionKey());
+}
+
+export function decryptServerSecret(envelope: string): string {
+  return decryptWithKey(envelope, getShareEncryptionKey());
+}
+
+export function encryptVaultCredential(plaintext: string): string {
+  return encryptWithKey(plaintext, getSharedVaultKey());
+}
+
+export function decryptVaultCredential(envelope: string): string {
+  return decryptWithKey(envelope, getSharedVaultKey());
 }
 
 /**

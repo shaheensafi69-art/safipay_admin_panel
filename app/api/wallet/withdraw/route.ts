@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveCardActor } from "@/lib/ktap/cards";
 import { generateIdempotencyKey } from "@/lib/ktap/security";
+import { TatumGatewayClient, resolveRuntimeTatumConfig } from "@/lib/tatum/client";
 import type { SafiAssetSymbol } from "@/lib/tatum/registry";
 import { redactTatumSecrets } from "@/lib/tatum/security";
 import {
@@ -25,6 +26,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const runtimeCfg = await resolveRuntimeTatumConfig();
     const destinationAddress = String(body.destinationAddress || "").trim();
     const amountStr = String(body.amount || "0").trim();
 
@@ -34,6 +36,7 @@ export async function POST(request: NextRequest) {
         asset,
         destinationAddress,
         amountStr,
+        env: runtimeCfg.env,
       });
       return NextResponse.json({ quote }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -48,6 +51,11 @@ export async function POST(request: NextRequest) {
       destinationAddress,
       amountStr,
       idempotencyKey,
+      client: new TatumGatewayClient({
+        env: runtimeCfg.env,
+        apiKey: runtimeCfg.apiKey,
+        webhookBaseUrl: runtimeCfg.webhookBaseUrl,
+      }),
       autoBroadcast: false, // Controlled release; autoBroadcast triggered when operator/policy authorizes
     });
 

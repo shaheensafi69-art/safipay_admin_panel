@@ -8,9 +8,11 @@ import {
   CheckCircle2,
   Coins,
   Flame,
+  KeyRound,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  UserPlus,
   Webhook,
 } from "lucide-react";
 import { formatDateTime, statusPillClasses } from "@/lib/formatters";
@@ -19,7 +21,15 @@ type AnyRow = Record<string, unknown>;
 
 interface CryptoOpsData {
   environment: string;
-  tatum: { configured: boolean; keyPrefix: string };
+  tatum: {
+    configured: boolean;
+    keyPrefix: string;
+    source?: string;
+    hasTestnetKey?: boolean;
+    hasMainnetKey?: boolean;
+    hasHmacSecret?: boolean;
+    webhookBaseUrl?: string;
+  };
   liabilities: {
     usdtAvailable: string;
     usdtPending: string;
@@ -50,6 +60,14 @@ export function CryptoVaultClient() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showCreds, setShowCreds] = useState(false);
+  const [credEnv, setCredEnv] = useState<"testnet" | "mainnet">("testnet");
+  const [testnetKeyInput, setTestnetKeyInput] = useState("");
+  const [mainnetKeyInput, setMainnetKeyInput] = useState("");
+  const [hmacInput, setHmacInput] = useState("");
+  const [webhookBaseInput, setWebhookBaseInput] = useState(
+    "https://bustling-pink-squid-88.hostingersite.com"
+  );
 
   const load = useCallback(async () => {
     const res = await fetch("/api/admin/crypto-wallets", { cache: "no-store" });
@@ -61,7 +79,10 @@ export function CryptoVaultClient() {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      setData(await load());
+      const next = await load();
+      setData(next);
+      setCredEnv(next.environment === "mainnet" ? "mainnet" : "testnet");
+      if (next.tatum.webhookBaseUrl) setWebhookBaseInput(next.tatum.webhookBaseUrl);
     } catch (e) {
       setToast({ ok: false, msg: e instanceof Error ? e.message : "Load error" });
     } finally {
@@ -133,10 +154,26 @@ export function CryptoVaultClient() {
         <div className="flex flex-wrap gap-2">
           <button
             disabled={busy !== null}
-            onClick={() => runAction("Reconciliation", { action: "reconcile" })}
+            onClick={() => runAction("Provision Wallets", { action: "provision_all" })}
             className="clay-primary-pill inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
           >
-            <Activity className="h-3.5 w-3.5" />
+            <UserPlus className="h-3.5 w-3.5" />
+            {busy === "Provision Wallets" ? "Provisioning..." : "Provision Missing Wallets"}
+          </button>
+          <button
+            disabled={busy !== null}
+            onClick={() => setShowCreds((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#e8eeeb] bg-white px-4 py-2 text-xs font-bold text-[#173c37]"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-[#278b78]" />
+            Tatum Keys &amp; Env
+          </button>
+          <button
+            disabled={busy !== null}
+            onClick={() => runAction("Reconciliation", { action: "reconcile" })}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#e8eeeb] bg-white px-4 py-2 text-xs font-bold text-[#173c37]"
+          >
+            <Activity className="h-3.5 w-3.5 text-[#278b78]" />
             {busy === "Reconciliation" ? "Running..." : "Reconcile Ledgers"}
           </button>
           <button
@@ -157,6 +194,79 @@ export function CryptoVaultClient() {
           </button>
         </div>
       </div>
+
+      {showCreds && (
+        <div className="clay-surface rounded-[24px] p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#172b28]">
+                Encrypted Server-Only Tatum Credentials ({data?.tatum.source ?? "vault"})
+              </h3>
+              <p className="text-xs text-[#5c706a]">
+                Keys are AES-256-GCM encrypted server-side and never sent back to browsers or mobile APKs.
+              </p>
+            </div>
+            <span className="rounded-lg bg-[#eaf3f0] px-2.5 py-1 font-mono text-[11px] font-bold text-[#173c37]">
+              Testnet: {data?.tatum.hasTestnetKey ? "Configured" : "Missing"} &bull; Mainnet:{" "}
+              {data?.tatum.hasMainnetKey ? "Configured" : "Missing"} &bull; HMAC:{" "}
+              {data?.tatum.hasHmacSecret ? "Configured" : "Pending"}
+            </span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <select
+              value={credEnv}
+              onChange={(e) => setCredEnv(e.target.value === "mainnet" ? "mainnet" : "testnet")}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs font-bold text-[#172b28]"
+            >
+              <option value="testnet">Testnet (Nile + Amoy)</option>
+              <option value="mainnet">Mainnet (Production)</option>
+            </select>
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="New Testnet Key (optional)"
+              value={testnetKeyInput}
+              onChange={(e) => setTestnetKeyInput(e.target.value)}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="New Mainnet Key (optional)"
+              value={mainnetKeyInput}
+              onChange={(e) => setMainnetKeyInput(e.target.value)}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="Webhook HMAC Secret (optional)"
+              value={hmacInput}
+              onChange={(e) => setHmacInput(e.target.value)}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs"
+            />
+            <button
+              disabled={busy !== null}
+              onClick={async () => {
+                await runAction("Save Credentials", {
+                  action: "save_credentials",
+                  environment: credEnv,
+                  testnetApiKey: testnetKeyInput,
+                  mainnetApiKey: mainnetKeyInput,
+                  webhookHmacSecret: hmacInput,
+                  publicWebhookBaseUrl: webhookBaseInput,
+                });
+                setTestnetKeyInput("");
+                setMainnetKeyInput("");
+                setHmacInput("");
+              }}
+              className="clay-primary-pill rounded-xl px-4 py-2 text-xs font-bold text-white"
+            >
+              {busy === "Save Credentials" ? "Saving..." : "Save Encrypted Keys"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Liability & Health KPIs */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

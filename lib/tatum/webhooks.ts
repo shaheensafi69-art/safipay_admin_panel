@@ -1,5 +1,9 @@
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
-import { TatumGatewayClient, getTatumWebhookSecret } from "./client";
+import {
+  TatumGatewayClient,
+  getTatumWebhookSecret,
+  resolveRuntimeTatumConfig,
+} from "./client";
 import {
   applyPendingDepositToLedger,
   promoteDepositToAvailable,
@@ -40,8 +44,12 @@ export async function ingestTatumWebhook(params: {
   environment?: SafiCryptoEnv;
   client?: TatumGatewayClient;
 }) {
-  const env = params.environment ?? getTatumEnvironment();
-  const secret = params.hmacSecret ?? getTatumWebhookSecret();
+  const needsRuntimeCfg =
+    params.environment === undefined || params.hmacSecret === undefined;
+  const runtimeCfg = needsRuntimeCfg ? await resolveRuntimeTatumConfig() : null;
+  const env = params.environment ?? runtimeCfg?.env ?? getTatumEnvironment();
+  const secret =
+    params.hmacSecret ?? runtimeCfg?.webhookSecret ?? getTatumWebhookSecret();
   const sigCheck = verifyTatumWebhookSignature({
     rawBody: params.rawBody,
     payloadHashHeader: params.payloadHashHeader,

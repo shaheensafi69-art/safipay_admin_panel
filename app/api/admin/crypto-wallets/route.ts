@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/admin-auth";
 import { getSupabaseAdmin, safeSelect } from "@/lib/supabase-admin";
-import { TatumGatewayClient, getTatumApiKey } from "@/lib/tatum/client";
+import { TatumGatewayClient, resolveRuntimeTatumConfig } from "@/lib/tatum/client";
 import {
   checkTreasuryGasReserves,
   runStablecoinReconciliation,
   sweepDepositToTreasury,
 } from "@/lib/tatum/gas-sweep";
-import { getTatumEnvironment, parseUnits6, formatUnits6 } from "@/lib/tatum/registry";
-import { redactTatumSecrets } from "@/lib/tatum/security";
+import { parseUnits6, formatUnits6 } from "@/lib/tatum/registry";
+import { encryptVaultCredential, redactTatumSecrets } from "@/lib/tatum/security";
 import { processTatumInboxEvent } from "@/lib/tatum/webhooks";
 import {
   executeReservedWithdrawal,
@@ -22,8 +22,13 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const env = getTatumEnvironment();
-    const client = new TatumGatewayClient({ env });
+    const runtimeCfg = await resolveRuntimeTatumConfig();
+    const env = runtimeCfg.env;
+    const client = new TatumGatewayClient({
+      env,
+      apiKey: runtimeCfg.apiKey,
+      webhookBaseUrl: runtimeCfg.webhookBaseUrl,
+    });
 
     const [
       assets,
@@ -70,9 +75,14 @@ export async function GET() {
         environment: env,
         tatum: {
           configured: client.isConfigured(),
-          keyPrefix: getTatumApiKey(env)
-            ? `${getTatumApiKey(env).slice(0, 10)}...`
+          keyPrefix: runtimeCfg.apiKey
+            ? `${runtimeCfg.apiKey.slice(0, 10)}...`
             : "NOT_SET",
+          source: runtimeCfg.source,
+          hasTestnetKey: Boolean(runtimeCfg.testnetApiKey),
+          hasMainnetKey: Boolean(runtimeCfg.mainnetApiKey),
+          hasHmacSecret: Boolean(runtimeCfg.webhookSecret),
+          webhookBaseUrl: runtimeCfg.webhookBaseUrl,
         },
         liabilities: {
           usdtAvailable: formatUnits6(usdtLiabAvail),
@@ -123,13 +133,79 @@ export async function POST(request: NextRequest) {
 
     const body = (await request.json()) as Record<string, unknown>;
     const action = String(body.action || "");
-    const env = getTatumEnvironment();
-    const client = new TatumGatewayClient({ env });
+    const runtimeCfg = await resolveRuntimeTatumConfig();
+    const client = new TatumGatewayClient({
+      env: runtimeCfg.env,
+      apiKey: runtimeCfg.apiKey,
+      webhookBaseUrl: runtimeCfg.webhookBaseUrl,
+    });
     const supabase = getSupabaseAdmin();
 
     let result: unknown = null;
 
-    if (action === "reconcile") {
+    if (action === "save_credentials") {
+      const nextEnv =
+        String(body.environment || runtimeCfg.env).toLowerCase() === "mainnet"
+          ? "mainnet"
+          : "testnet";
+      const updatePayload: Record<string, unknown> = {
+        id: "tatum_default",
+        environment: nextEnv,
+        updated_by: activeAdmin.email,
+        updated_at: new Date().toISOString(),
+      };
+      if (typeof body.testnetApiKey === "string" && body.testnetApiKey.trim()) {
+        updatePayload.encrypted_testnet_api_key = encryptVaultCredential(
+          body.testnetApiKey.trim()
+        );
+      }
+      if (typeof body.mainnetApiKey === "string" && body.mainnetApiKey.trim()) {
+        updatePayload.encrypted_mainnet_api_key = encryptVaultCredential(
+          body.mainnetApiKey.trim()
+        );
+      }
+      if (typeof body.webhookHmacSecret === "string" && body.webhookHmacSecret.trim()) {
+        updatePayload.encrypted_webhook_hmac_secret = encryptVaultCredential(
+          body.webhookHmacSecret.trim()
+        );
+      }
+      if (typeof body.publicWebhookBaseUrl === "string" && body.publicWebhookBaseUrl.trim()) {
+        updatePayload.public_webhook_base_url = body.publicWebhookBaseUrl
+          .trim()
+          .replace(/\/+$/, "");
+      }
+      const { error: credErr } = await supabase
+        .from("wallet_provider_credentials")
+        .upsert(updatePayload, { onConflict: "id" });
+      if (credErr) throw new Error(credErr.message);
+      result = { saved: true, environment: nextEnv };
+    } else if (action === "provision_all") {
+      if (!client.isConfigured()) {
+        throw new Error(`Tatum ${runtimeCfg.env} API key is not configured.`);
+      }
+      const { data: userList, error: listErr } = await supabase.auth.admin.listUsers({
+        page: 1,
+        perPage: 200,
+      });
+      if (listErr) throw new Error(listErr.message);
+
+      let provisioned = 0;
+      let alreadyActive = 0;
+      const errors: Array<{ userId: string; error: string }> = [];
+      for (const u of userList?.users ?? []) {
+        try {
+          const out = await client.provisionUserPermanentWallets(u.id);
+          if (out.provisionedNow) provisioned++;
+          else alreadyActive++;
+        } catch (e) {
+          errors.push({
+            userId: u.id,
+            error: redactTatumSecrets(e instanceof Error ? e.message : "Failed"),
+          });
+        }
+      }
+      result = { environment: runtimeCfg.env, provisioned, alreadyActive, errors };
+    } else if (action === "reconcile") {
       result = await runStablecoinReconciliation(client);
     } else if (action === "check_gas") {
       result = await checkTreasuryGasReserves(client);
