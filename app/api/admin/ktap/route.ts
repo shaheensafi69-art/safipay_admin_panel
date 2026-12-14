@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/admin-auth";
 import { getSupabaseAdmin, safeSelect } from "@/lib/supabase-admin";
-import { KtapPartnerClient, getKtapEnvConfig } from "@/lib/ktap/client";
+import { KtapPartnerClient, resolveRuntimeKtapConfig } from "@/lib/ktap/client";
+import { encryptVaultCredential } from "@/lib/tatum/security";
 import { ktapErrorToNextResponse, topupCardSafely } from "@/lib/ktap/cards";
 import { runKtapReconciliation } from "@/lib/ktap/ledger";
 import { backfillAndRecoverEvents, processVerifiedKtapEvent } from "@/lib/ktap/webhooks";
@@ -13,8 +14,8 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const env = getKtapEnvConfig();
-    const client = new KtapPartnerClient();
+    const env = await resolveRuntimeKtapConfig();
+    const client = new KtapPartnerClient({ baseUrl: env.baseUrl, apiKey: env.apiKey });
     const supabase = getSupabaseAdmin();
 
     const [
@@ -76,6 +77,8 @@ export async function GET() {
       keyPrefix: env.keyPrefix,
       hasWebhookSecret: Boolean(env.webhookSecret && !env.webhookSecret.startsWith("PENDING_")),
       configuredWebhookUrl: env.webhookUrl || null,
+      autoApprove3ds: env.autoApprove3ds,
+      source: env.source,
     };
 
     const { data: legacyAuditErrors } = await supabase
@@ -145,8 +148,44 @@ export async function POST(request: NextRequest) {
 
     const body = (await request.json()) as Record<string, unknown>;
     const action = String(body.action || "");
-    const client = new KtapPartnerClient();
+    const envCfg = await resolveRuntimeKtapConfig();
+    const client = new KtapPartnerClient({ baseUrl: envCfg.baseUrl, apiKey: envCfg.apiKey });
     const supabase = getSupabaseAdmin();
+
+    if (action === "save_credentials") {
+      const updatePayload: Record<string, unknown> = {
+        id: "tatum_default",
+        updated_by: activeAdmin.email,
+        updated_at: new Date().toISOString(),
+      };
+      if (typeof body.ktapApiKey === "string" && body.ktapApiKey.trim()) {
+        updatePayload.encrypted_ktap_api_key = encryptVaultCredential(body.ktapApiKey.trim());
+      }
+      if (typeof body.ktapWebhookSecret === "string" && body.ktapWebhookSecret.trim()) {
+        updatePayload.encrypted_ktap_webhook_secret = encryptVaultCredential(
+          body.ktapWebhookSecret.trim()
+        );
+      }
+      if (typeof body.ktapBaseUrl === "string" && body.ktapBaseUrl.trim()) {
+        updatePayload.ktap_base_url = body.ktapBaseUrl.trim().replace(/\/+$/, "");
+      }
+      if (typeof body.ktapWebhookUrl === "string" && body.ktapWebhookUrl.trim()) {
+        updatePayload.ktap_webhook_url = body.ktapWebhookUrl.trim();
+      }
+      if (typeof body.autoApprove3ds === "boolean") {
+        updatePayload.ktap_auto_approve_3ds = body.autoApprove3ds;
+      }
+
+      const { error: credErr } = await supabase
+        .from("wallet_provider_credentials")
+        .upsert(updatePayload, { onConflict: "id" });
+      if (credErr) throw new Error(credErr.message);
+
+      return NextResponse.json(
+        { ok: true, saved: true },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     if (action === "reconcile") {
       const result = await runKtapReconciliation(client);
@@ -197,7 +236,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "register_webhook") {
-      const url = String(body.url || getKtapEnvConfig().webhookUrl || "").trim();
+      const url = String(body.url || envCfg.webhookUrl || "").trim();
       const rotate = Boolean(body.rotate);
       if (!url.startsWith("https://")) {
         return NextResponse.json({ error: "Absolute HTTPS URL is required" }, { status: 400 });
@@ -208,12 +247,27 @@ export async function POST(request: NextRequest) {
         active: true,
         last_registered_at: new Date().toISOString(),
       });
-      // Never return secret in response logs if unchanged; only report whether a new secret was rotated
+      // Automatically persist rotated/new signing secret into encrypted vault
+      if (registered.secret) {
+        await supabase.from("wallet_provider_credentials").upsert(
+          {
+            id: "tatum_default",
+            encrypted_ktap_webhook_secret: encryptVaultCredential(registered.secret),
+            ktap_webhook_url: registered.webhook.url,
+            updated_by: activeAdmin.email,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "id" }
+        );
+      }
+      // Never return secret in response logs; only report whether a new secret was stored
       return NextResponse.json(
         {
           webhookUrl: registered.webhook.url,
           secretIssued: Boolean(registered.secret),
-          note: registered.note || "Webhook registered cleanly. Store newly rotated secret in server env.",
+          note: registered.secret
+            ? "Webhook registered and signing secret securely stored in encrypted vault."
+            : registered.note || "Webhook verified cleanly.",
         },
         { headers: { "Cache-Control": "no-store" } }
       );

@@ -169,7 +169,10 @@ export function getKtapEnvConfig() {
 
   const apiKey = (process.env.KTAP_API_KEY || "").trim();
   const webhookSecret = (process.env.KTAP_WEBHOOK_SECRET || "").trim();
-  const webhookUrl = (process.env.KTAP_WEBHOOK_URL || "").trim();
+  const webhookUrl = (
+    process.env.KTAP_WEBHOOK_URL ||
+    "https://bustling-pink-squid-88.hostingersite.com/api/ktap/webhook"
+  ).trim();
 
   const isConfigured =
     Boolean(apiKey) &&
@@ -183,6 +186,71 @@ export function getKtapEnvConfig() {
     webhookUrl,
     isConfigured,
     keyPrefix: isConfigured ? `${apiKey.slice(0, 14)}...` : "NOT_CONFIGURED",
+  };
+}
+
+export async function resolveRuntimeKtapConfig() {
+  const env = getKtapEnvConfig();
+  let apiKey = env.isConfigured ? env.apiKey : "";
+  let webhookSecret =
+    env.webhookSecret && !env.webhookSecret.startsWith("PENDING_") ? env.webhookSecret : "";
+  let baseUrl = env.baseUrl;
+  let webhookUrl = env.webhookUrl;
+  let autoApprove3ds = true;
+  let source: "env" | "vault" | "unconfigured" = apiKey ? "env" : "unconfigured";
+
+  if (!apiKey || !webhookSecret) {
+    try {
+      const [{ getSupabaseAdmin }, { decryptVaultCredential }] = await Promise.all([
+        import("../supabase-admin"),
+        import("../tatum/security"),
+      ]);
+      const supabase = getSupabaseAdmin();
+      const { data: cred } = await supabase
+        .from("wallet_provider_credentials")
+        .select("*")
+        .eq("id", "tatum_default")
+        .maybeSingle();
+
+      if (cred) {
+        if (!apiKey && cred.encrypted_ktap_api_key) {
+          apiKey = decryptVaultCredential(String(cred.encrypted_ktap_api_key));
+          source = "vault";
+        }
+        if (!webhookSecret && cred.encrypted_ktap_webhook_secret) {
+          webhookSecret = decryptVaultCredential(String(cred.encrypted_ktap_webhook_secret));
+        }
+        if (!process.env.KTAP_API_BASE_URL && !process.env.KTAP_BASE_URL && cred.ktap_base_url) {
+          const b = String(cred.ktap_base_url).trim().replace(/\/+$/, "");
+          baseUrl = b.includes("api.ktap.io/v1") ? KTAP_OFFICIAL_BASE_URL : b;
+        }
+        if (!process.env.KTAP_WEBHOOK_URL && cred.ktap_webhook_url) {
+          webhookUrl = String(cred.ktap_webhook_url).trim();
+        }
+        if (typeof cred.ktap_auto_approve_3ds === "boolean") {
+          autoApprove3ds = cred.ktap_auto_approve_3ds;
+        }
+      }
+    } catch {
+      // Fallback safely to env values
+    }
+  }
+
+  const isConfigured =
+    Boolean(apiKey) &&
+    !apiKey.startsWith("PENDING_") &&
+    !apiKey.startsWith("REPLACE_");
+  if (!isConfigured) source = "unconfigured";
+
+  return {
+    baseUrl,
+    apiKey,
+    webhookSecret,
+    webhookUrl,
+    autoApprove3ds,
+    isConfigured,
+    keyPrefix: isConfigured ? `${apiKey.slice(0, 14)}...` : "NOT_CONFIGURED",
+    source,
   };
 }
 
@@ -201,17 +269,27 @@ function classifyConflict(message: string): KtapApiError["conflictCase"] {
 }
 
 export class KtapPartnerClient {
-  private readonly baseUrl: string;
-  private readonly apiKey: string;
+  private baseUrl: string;
+  private apiKey: string;
+  private readonly explicitKeyProvided: boolean;
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
 
   constructor(options?: KtapClientOptions) {
     const env = getKtapEnvConfig();
     this.baseUrl = (options?.baseUrl || env.baseUrl).replace(/\/+$/, "");
+    this.explicitKeyProvided = options?.apiKey !== undefined;
     this.apiKey = options?.apiKey ?? env.apiKey;
     this.fetchFn = options?.fetchImpl ?? fetch;
     this.timeoutMs = options?.timeoutMs ?? 15000;
+  }
+
+  static async fromRuntimeConfig(): Promise<KtapPartnerClient> {
+    const cfg = await resolveRuntimeKtapConfig();
+    return new KtapPartnerClient({
+      baseUrl: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+    });
   }
 
   public isConfigured(): boolean {
@@ -220,6 +298,15 @@ export class KtapPartnerClient {
       !this.apiKey.startsWith("PENDING_") &&
       !this.apiKey.startsWith("REPLACE_")
     );
+  }
+
+  private async ensureRuntimeResolved(): Promise<void> {
+    if (this.explicitKeyProvided || this.isConfigured()) return;
+    const cfg = await resolveRuntimeKtapConfig();
+    if (cfg.isConfigured) {
+      this.apiKey = cfg.apiKey;
+      this.baseUrl = cfg.baseUrl;
+    }
   }
 
   private async request<T>(
@@ -231,6 +318,7 @@ export class KtapPartnerClient {
       isMoneyTransfer?: boolean;
     }
   ): Promise<T> {
+    await this.ensureRuntimeResolved();
     if (!this.baseUrl.startsWith("https://")) {
       throw new KtapApiError(400, "BAD_REQUEST", "KTAP API base URL must use HTTPS.");
     }

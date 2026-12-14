@@ -28,6 +28,13 @@ interface PlatformSettingsData {
   ktap_monthly_minimum_usd: number;
   max_decline_rate_percent: number;
   p2p_transfer_fee_percent: number;
+  deposit_fee_fixed_usd?: number;
+  card_monthly_fee_usd?: number;
+  card_topup_fee_percent?: number;
+  card_unload_fee_percent?: number;
+  p2p_transfer_fee_flat_usd?: number;
+  crypto_withdrawal_fee_fixed_usd?: number;
+  crypto_withdrawal_fee_percent?: number;
   maintenance_mode: boolean;
 }
 
@@ -178,6 +185,31 @@ export function FeeRulesClient() {
               label: "Internal P2P Transfer Fee (%)",
               hint: "0% = Free instant SafiTag P2P",
             },
+            {
+              key: "card_monthly_fee_usd",
+              label: "Monthly Card Maintenance Fee (USD)",
+              hint: "Default $2.99/mo per card (Ktap cost $2.00)",
+            },
+            {
+              key: "card_topup_fee_percent",
+              label: "Card Top-Up Fee (%)",
+              hint: "Fee when loading card from wallet (default 1.50%)",
+            },
+            {
+              key: "card_unload_fee_percent",
+              label: "Card Unload Fee (%)",
+              hint: "Fee when unloading card to wallet (default 1.00%)",
+            },
+            {
+              key: "crypto_withdrawal_fee_fixed_usd",
+              label: "Crypto Withdrawal Fixed Fee (USD)",
+              hint: "Default $2.00 + percentage below",
+            },
+            {
+              key: "crypto_withdrawal_fee_percent",
+              label: "Crypto Withdrawal Fee (%)",
+              hint: "Percentage commission on outbound send (default 1.00%)",
+            },
           ].map((f) => (
             <div key={f.key}>
               <label className="block text-xs font-bold text-[#172b28]">
@@ -187,7 +219,7 @@ export function FeeRulesClient() {
               <input
                 type="number"
                 step="0.01"
-                value={Number(settings[f.key as keyof PlatformSettingsData])}
+                value={Number(settings[f.key as keyof PlatformSettingsData] ?? 0)}
                 onChange={(e) =>
                   updateNum(f.key as keyof PlatformSettingsData, e.target.value)
                 }
@@ -239,7 +271,7 @@ export function FeeRulesClient() {
               <input
                 type="number"
                 step="0.01"
-                value={Number(settings[f.key as keyof PlatformSettingsData])}
+                value={Number(settings[f.key as keyof PlatformSettingsData] ?? 0)}
                 onChange={(e) =>
                   updateNum(f.key as keyof PlatformSettingsData, e.target.value)
                 }
@@ -311,7 +343,7 @@ export function FeeRulesClient() {
                 <input
                   type="number"
                   step="0.01"
-                  value={Number(settings[f.key as keyof PlatformSettingsData])}
+                  value={Number(settings[f.key as keyof PlatformSettingsData] ?? 0)}
                   onChange={(e) =>
                     updateNum(f.key as keyof PlatformSettingsData, e.target.value)
                   }

@@ -24,7 +24,7 @@ export async function GET(
     const includeLimits = request.nextUrl.searchParams.get("limits") === "true";
     const includeTransactions = request.nextUrl.searchParams.get("transactions") === "true";
 
-    const client = new KtapPartnerClient();
+    const client = await KtapPartnerClient.fromRuntimeConfig();
     const owned = await resolveOwnedCard(cardId, actor);
     if (!owned) {
       return NextResponse.json({ error: "Card not found" }, { status: 404 });

@@ -151,21 +151,73 @@ export async function promoteDepositToAvailable(params: {
   environment?: SafiCryptoEnv;
 }) {
   const env = params.environment ?? getTatumEnvironment();
+  const supabase = getSupabaseAdmin();
+
+  // Compute exact 6-decimal deposit commission from live platform_settings
+  const { data: settings } = await supabase
+    .from("platform_settings")
+    .select("crypto_topup_fee_percent, deposit_fee_fixed_usd")
+    .eq("id", 1)
+    .maybeSingle();
+
+  const pct = Number(settings?.crypto_topup_fee_percent ?? 0);
+  const fixedUsd = Number(settings?.deposit_fee_fixed_usd ?? 0);
+  const feeBps = pct > 0 ? BigInt(Math.round(pct * 100)) : BigInt(0);
+  const pctFeeUnits = (params.amountUnits6 * feeBps) / BigInt(10_000);
+  const fixedUnits = fixedUsd > 0 ? parseUnits6(fixedUsd.toFixed(6)) : BigInt(0);
+  let feeUnits6 = pctFeeUnits + fixedUnits;
+  if (feeUnits6 >= params.amountUnits6) {
+    feeUnits6 = BigInt(0);
+  }
+  const netCreditedUnits6 = params.amountUnits6 - feeUnits6;
+  const sourceAccount = params.wasPending
+    ? `CUSTOMER_${params.asset}_PENDING`
+    : `${params.asset}_BLOCKCHAIN_INFLOW`;
+
   const res = await recordStablecoinLedgerEntry({
     userId: params.userId,
     environment: env,
     asset: params.asset,
-    amountUnits6: params.amountUnits6,
-    debitAccount: params.wasPending
-      ? `CUSTOMER_${params.asset}_PENDING`
-      : `${params.asset}_BLOCKCHAIN_INFLOW`,
+    amountUnits6: netCreditedUnits6,
+    debitAccount: sourceAccount,
     creditAccount: `CUSTOMER_${params.asset}_AVAILABLE`,
     operationType: "DEPOSIT_CONFIRMED",
     relatedTxId: params.depositId,
     blockchainTxHash: params.txHash,
     idempotencyKey: `dep_confirm:${env}:${params.txHash}:${params.depositId}`,
+    auditMetadata: { grossAmount: formatUnits6(params.amountUnits6), feeAmount: formatUnits6(feeUnits6) },
   });
-  if (!res.inserted) return { credited: false };
+  if (!res.inserted) {
+    return { credited: false, netCreditedUnits6, feeUnits6 };
+  }
+
+  if (feeUnits6 > BigInt(0)) {
+    const netKey = params.asset === "USDT" ? "TRON" : "POLYGON";
+    await Promise.all([
+      recordStablecoinLedgerEntry({
+        userId: params.userId,
+        environment: env,
+        asset: params.asset,
+        amountUnits6: feeUnits6,
+        debitAccount: sourceAccount,
+        creditAccount: `SYSTEM_REVENUE_${params.asset}_DEPOSIT`,
+        operationType: "DEPOSIT_CONFIRMED",
+        relatedTxId: params.depositId,
+        blockchainTxHash: params.txHash,
+        idempotencyKey: `dep_fee:${env}:${params.txHash}:${params.depositId}`,
+        auditMetadata: { entryKind: "DEPOSIT_FEE" },
+      }),
+      supabase.from("wallet_fee_records").insert({
+        user_id: params.userId,
+        operation_type: "DEPOSIT_FEE",
+        asset_symbol: params.asset,
+        network_key: netKey,
+        customer_fee: formatUnits6(feeUnits6),
+        network_gas_fee: "0.000000",
+        related_tx_id: params.depositId,
+      }),
+    ]);
+  }
 
   const row = await ensureUserWalletAssetRow(params.userId, params.asset, env);
   const curAvail = parseUnits6(row?.available_balance ?? "0");
@@ -175,9 +227,8 @@ export async function promoteDepositToAvailable(params: {
       ? curPend - params.amountUnits6
       : BigInt(0)
     : curPend;
-  const nextAvail = curAvail + params.amountUnits6;
+  const nextAvail = curAvail + netCreditedUnits6;
 
-  const supabase = getSupabaseAdmin();
   await supabase
     .from("wallet_assets")
     .update({
@@ -199,7 +250,7 @@ export async function promoteDepositToAvailable(params: {
     )
     .eq("user_id", params.userId);
 
-  return { credited: true };
+  return { credited: true, netCreditedUnits6, feeUnits6 };
 }
 
 export async function reverseReorgDeposit(params: {

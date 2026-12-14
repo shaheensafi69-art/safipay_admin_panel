@@ -300,7 +300,7 @@ export async function processTatumInboxEvent(
 
     if (verifiedOnChain && confirmations >= routeCfg.requiredConfirmations) {
       const wasPending = depRow.status === "PENDING_CONFIRMATIONS";
-      await promoteDepositToAvailable({
+      const creditResult = await promoteDepositToAvailable({
         userId: String(addrRow.user_id),
         asset: routeCfg.assetSymbol,
         amountUnits6: amountUnits,
@@ -310,9 +310,17 @@ export async function processTatumInboxEvent(
         environment: env,
       });
 
+      const feeStr = formatUnits6(creditResult.feeUnits6);
+      const netStr = formatUnits6(creditResult.netCreditedUnits6);
+
       await supabase
         .from("wallet_deposits")
-        .update({ status: "CREDITED", credited_at: new Date().toISOString() })
+        .update({
+          status: "CREDITED",
+          fee_amount: feeStr,
+          net_credited_amount: netStr,
+          credited_at: new Date().toISOString(),
+        })
         .eq("id", depRow.id);
 
       await supabase.from("wallet_transactions").upsert(
@@ -322,8 +330,8 @@ export async function processTatumInboxEvent(
           tx_category: "DEPOSIT",
           asset_symbol: routeCfg.assetSymbol,
           network_key: network,
-          amount: formatUnits6(amountUnits),
-          fee_amount: "0.000000",
+          amount: netStr,
+          fee_amount: feeStr,
           tx_hash: txHash,
           sender_address: body.counterAddress ? String(body.counterAddress) : null,
           recipient_address: addrRow.address,
@@ -339,7 +347,7 @@ export async function processTatumInboxEvent(
       await supabase.from("notifications").insert({
         user_id: addrRow.user_id,
         title: `${routeCfg.assetSymbol} Deposit Credited`,
-        body: `${formatUnits6(amountUnits)} ${routeCfg.assetSymbol} confirmed on ${routeCfg.networkDisplayName}.`,
+        body: `${netStr} ${routeCfg.assetSymbol} credited (fee: ${feeStr} ${routeCfg.assetSymbol}) on ${routeCfg.networkDisplayName}.`,
         type: "DEPOSIT",
         is_read: false,
       });

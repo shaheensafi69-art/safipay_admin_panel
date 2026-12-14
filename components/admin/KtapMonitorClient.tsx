@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   CreditCard,
+  KeyRound,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -23,6 +24,8 @@ interface KtapDashboardData {
     keyPrefix: string;
     hasWebhookSecret: boolean;
     configuredWebhookUrl: string | null;
+    autoApprove3ds?: boolean;
+    source?: string;
   };
   provider: {
     connected: boolean;
@@ -73,6 +76,12 @@ export function KtapMonitorClient() {
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showKeyForm, setShowKeyForm] = useState(false);
+  const [ktapApiKeyInput, setKtapApiKeyInput] = useState("");
+  const [ktapWebhookSecretInput, setKtapWebhookSecretInput] = useState("");
+  const [ktapWebhookUrlInput, setKtapWebhookUrlInput] = useState(
+    "https://bustling-pink-squid-88.hostingersite.com/api/ktap/webhook"
+  );
 
   const load = useCallback(async () => {
     const res = await fetch("/api/admin/ktap", { cache: "no-store" });
@@ -170,6 +179,27 @@ export function KtapMonitorClient() {
         <div className="flex flex-wrap gap-2">
           <button
             disabled={busyAction !== null}
+            onClick={() => setShowKeyForm((v) => !v)}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#278b78]/40 bg-[#eaf8f1] px-4 py-2 text-xs font-bold text-[#173c37]"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-[#278b78]" />
+            Plug-and-Play API Keys
+          </button>
+          <button
+            disabled={busyAction !== null}
+            onClick={() =>
+              runAction("Register KTAP Webhook", {
+                action: "register_webhook",
+                url: ktapWebhookUrlInput,
+              })
+            }
+            className="inline-flex items-center gap-2 rounded-xl border border-[#e8eeeb] bg-white px-4 py-2 text-xs font-bold text-[#173c37] hover:bg-[#f7f9f8] disabled:opacity-50"
+          >
+            <Webhook className="h-3.5 w-3.5 text-[#278b78]" />
+            Register Webhook
+          </button>
+          <button
+            disabled={busyAction !== null}
             onClick={() => runAction("Reconciliation", { action: "reconcile" })}
             className="clay-primary-pill inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
           >
@@ -194,6 +224,62 @@ export function KtapMonitorClient() {
           </button>
         </div>
       </div>
+
+      {showKeyForm && (
+        <div className="clay-surface rounded-[24px] p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#172b28]">
+                KTAP Partner v1 Plug-and-Play Key Vault ({data?.config.source ?? "unconfigured"})
+              </h3>
+              <p className="text-xs text-[#5c706a]">
+                Paste your live KTAP API Key when received from KTAP and click Register Webhook to go live immediately without code edits.
+              </p>
+            </div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="Live KTAP API Key"
+              value={ktapApiKeyInput}
+              onChange={(e) => setKtapApiKeyInput(e.target.value)}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="Webhook Signing Secret (whsec_... optional)"
+              value={ktapWebhookSecretInput}
+              onChange={(e) => setKtapWebhookSecretInput(e.target.value)}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="Public Webhook URL"
+              value={ktapWebhookUrlInput}
+              onChange={(e) => setKtapWebhookUrlInput(e.target.value)}
+              className="rounded-xl border border-[#d6e2de] bg-white px-3 py-2 text-xs"
+            />
+            <button
+              disabled={busyAction !== null}
+              onClick={async () => {
+                await runAction("Save KTAP Keys", {
+                  action: "save_credentials",
+                  ktapApiKey: ktapApiKeyInput,
+                  ktapWebhookSecret: ktapWebhookSecretInput,
+                  ktapWebhookUrl: ktapWebhookUrlInput,
+                });
+                setKtapApiKeyInput("");
+                setKtapWebhookSecretInput("");
+              }}
+              className="clay-primary-pill rounded-xl px-4 py-2 text-xs font-bold text-white"
+            >
+              {busyAction === "Save KTAP Keys" ? "Saving..." : "Save Encrypted KTAP Keys"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* KPI Row */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
