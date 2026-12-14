@@ -14,6 +14,7 @@ import {
   UserCog,
   FileSearch,
   Settings,
+  Webhook,
   type LucideIcon,
 } from "lucide-react";
 
@@ -88,6 +89,15 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
         href: "/cards",
         icon: CreditCard,
         description: "Issued Visa cards, 60d/$200 rule & freeze/close actions",
+      },
+      {
+        id: "ktap",
+        label: "KTAP Engine & 3DS",
+        href: "/ktap",
+        icon: Webhook,
+        badge: "v1",
+        badgeTone: "emerald",
+        description: "Provider float, webhook inbox, 3DS queue & reconciliation",
       },
       {
         id: "wallets",
