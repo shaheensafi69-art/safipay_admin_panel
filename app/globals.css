@@ -1,26 +1,93 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --canvas: #f7f9f8;
+  --surface: #ffffff;
+  --surface-soft: #f1f6f4;
+  --secondary: #eaf3f0;
+  --primary: #278b78;
+  --primary-bright: #2ea08a;
+  --primary-dark: #173c37;
+  --ink: #172b28;
+  --ink-secondary: #5c706a;
+  --muted: #879a93;
+  --border: #e8eeeb;
+  --success: #249b69;
+  --warning: #e6a23c;
+  --error: #dc5656;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --color-primary: var(--primary);
+  --color-primary-dark: var(--primary-dark);
+  --color-secondary: var(--secondary);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Signature SafiPay Claymorphic Light Surfaces */
+.clay-surface {
+  background: linear-gradient(145deg, #ffffff 0%, #f3f8f6 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 14px 34px -10px rgba(23, 60, 55, 0.11),
+    0 4px 12px -2px rgba(39, 139, 120, 0.06),
+    inset 0 2px 4px rgba(255, 255, 255, 0.9),
+    inset 0 -3px 8px rgba(23, 60, 55, 0.03);
+}
+
+.clay-inset {
+  background: #eff5f3;
+  border: 1px solid rgba(212, 224, 219, 0.75);
+  box-shadow:
+    inset 0 2px 5px rgba(23, 60, 55, 0.05),
+    0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.clay-primary-pill {
+  background: linear-gradient(135deg, #2ea08a 0%, #173c37 100%);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow:
+    0 10px 22px -6px rgba(23, 60, 55, 0.34),
+    inset 0 1px 2px rgba(255, 255, 255, 0.28),
+    inset 0 -2px 6px rgba(10, 32, 28, 0.22);
+}
+
+.clay-badge {
+  background: linear-gradient(145deg, #ffffff 0%, #eaf3f0 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 4px 10px -2px rgba(23, 60, 55, 0.08),
+    inset 0 1px 1px rgba(255, 255, 255, 0.9);
+}
+
+/* Custom subtle scrollbars for Sidebar & Tables */
+.safi-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.safi-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.safi-scroll::-webkit-scrollbar-thumb {
+  background: rgba(135, 154, 147, 0.28);
+  border-radius: 9999px;
+}
+
+.safi-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(39, 139, 120, 0.45);
 }
