@@ -5,13 +5,15 @@ const ADMIN_COOKIE = "safipay_admin_session";
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Public webhook endpoints & token-authenticated mobile card APIs
+  // Public webhook endpoints & token-authenticated mobile card/wallet APIs
   // (Each enforces its own strict cryptographic signature or Bearer JWT check)
   if (
     pathname === "/login" ||
     pathname.startsWith("/api/admin/auth") ||
     pathname.startsWith("/api/ktap/webhook") ||
+    pathname.startsWith("/api/webhooks/tatum") ||
     pathname.startsWith("/api/cards") ||
+    pathname.startsWith("/api/wallet") ||
     pathname.startsWith("/_next") ||
     pathname.endsWith(".png") ||
     pathname.endsWith(".svg") ||

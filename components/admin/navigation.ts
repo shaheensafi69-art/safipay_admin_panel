@@ -4,6 +4,7 @@ import {
   ShieldCheck,
   MapPinHouse,
   CreditCard,
+  Coins,
   Wallet,
   ArrowDownToLine,
   ArrowLeftRight,
@@ -105,6 +106,15 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
         href: "/wallets",
         icon: Wallet,
         description: "USD user wallets, Master Ktap Float & system accounts",
+      },
+      {
+        id: "crypto-vault",
+        label: "Crypto Vault (Tatum)",
+        href: "/crypto-vault",
+        icon: Coins,
+        badge: "MPC",
+        badgeTone: "emerald",
+        description: "USDT TRON & USDC Polygon addresses, gas, sweeps & withdrawals",
       },
       {
         id: "deposits",

@@ -99,6 +99,19 @@ export function AdminRolesClient() {
 
   // Edit password reset field
   const [editPassword, setEditPassword] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const openCreateModal = () => {
+    setNewName("");
+    setNewEmail("");
+    setNewPassword("");
+    setNewRole("COMPLIANCE_OFFICER");
+    setNewDept("Compliance & KYC");
+    setNewTg("");
+    setNewPerms({ ...ROLE_PRESETS.COMPLIANCE_OFFICER });
+    setCreateError(null);
+    setShowCreate(true);
+  };
 
   const loadAdmins = useCallback(async () => {
     const res = await fetch("/api/admin/admins", { cache: "no-store" });
@@ -131,6 +144,20 @@ export function AdminRolesClient() {
   }, [loadAdmins]);
 
   const handleCreate = async () => {
+    setCreateError(null);
+    const cleanName = newName.trim();
+    const cleanEmail = newEmail.trim().toLowerCase();
+    if (!cleanName || !cleanEmail || newPassword.length < 8) {
+      setCreateError("Please enter Full Name, a fresh Admin Email, and Password (min 8 chars).");
+      return;
+    }
+    if (admins.some((a) => a.email.trim().toLowerCase() === cleanEmail)) {
+      setCreateError(
+        `Email "${cleanEmail}" is already registered (${admins.find((a) => a.email.trim().toLowerCase() === cleanEmail)?.fullName}). Clear autofill and enter a new admin email.`
+      );
+      return;
+    }
+
     setSubmitting(true);
     setToast(null);
     try {
@@ -138,8 +165,8 @@ export function AdminRolesClient() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fullName: newName,
-          email: newEmail,
+          fullName: cleanName,
+          email: cleanEmail,
           password: newPassword,
           role: newRole,
           department: newDept,
@@ -161,9 +188,11 @@ export function AdminRolesClient() {
       setNewTg("");
       await refreshNow();
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to create admin";
+      setCreateError(msg);
       setToast({
         ok: false,
-        msg: e instanceof Error ? e.message : "Failed to create admin",
+        msg,
       });
     } finally {
       setSubmitting(false);
@@ -257,7 +286,7 @@ export function AdminRolesClient() {
           </button>
           <button
             type="button"
-            onClick={() => setShowCreate(true)}
+            onClick={openCreateModal}
             className="clay-primary-pill flex items-center gap-1.5 rounded-2xl px-5 py-2.5 text-xs font-extrabold text-white"
           >
             <Plus className="h-4 w-4" />
@@ -374,28 +403,47 @@ export function AdminRolesClient() {
               </button>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <input
-                type="text"
-                placeholder="Full Name (e.g. Sara Karimi)"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                className="clay-inset rounded-2xl px-4 py-2.5 text-xs font-bold text-[#172b28] focus:outline-none"
-              />
-              <input
-                type="email"
-                placeholder="Admin Email (e.g. compliance@safipay.net)"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                className="clay-inset rounded-2xl px-4 py-2.5 text-xs font-bold text-[#172b28] focus:outline-none"
-              />
-              <input
-                type="password"
-                placeholder="Account Password (min 8 characters)"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="clay-inset rounded-2xl px-4 py-2.5 text-xs font-bold text-[#172b28] focus:outline-none"
-              />
+            <form
+              autoComplete="off"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleCreate();
+              }}
+            >
+              {createError && (
+                <div className="mb-3 rounded-2xl border border-[#f5c2c2] bg-[#fdecec] px-4 py-2.5 text-xs font-bold text-[#c93e3e]">
+                  {createError}
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input
+                  type="text"
+                  name="staff_fullname_new"
+                  autoComplete="off"
+                  placeholder="Full Name (e.g. Sara Karimi)"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="clay-inset rounded-2xl px-4 py-2.5 text-xs font-bold text-[#172b28] focus:outline-none"
+                />
+                <input
+                  type="email"
+                  name="staff_email_new"
+                  autoComplete="off"
+                  placeholder="New Admin Email (e.g. compliance@safipay.net)"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  className="clay-inset rounded-2xl px-4 py-2.5 text-xs font-bold text-[#172b28] focus:outline-none"
+                />
+                <input
+                  type="password"
+                  name="staff_password_new"
+                  autoComplete="new-password"
+                  placeholder="Account Password (min 8 characters)"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="clay-inset rounded-2xl px-4 py-2.5 text-xs font-bold text-[#172b28] focus:outline-none"
+                />
               <select
                 value={newRole}
                 onChange={(e) => {
@@ -450,23 +498,23 @@ export function AdminRolesClient() {
               ))}
             </div>
 
-            <div className="mt-5 flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowCreate(false)}
-                className="clay-badge rounded-2xl px-4 py-2.5 text-xs font-bold text-[#5c706a]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleCreate}
-                className="clay-primary-pill rounded-2xl px-6 py-2.5 text-xs font-extrabold text-white"
-              >
-                Create &amp; Persist Admin
-              </button>
-            </div>
+              <div className="mt-5 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="clay-badge rounded-2xl px-4 py-2.5 text-xs font-bold text-[#5c706a]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="clay-primary-pill rounded-2xl px-6 py-2.5 text-xs font-extrabold text-white"
+                >
+                  Create &amp; Persist Admin
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

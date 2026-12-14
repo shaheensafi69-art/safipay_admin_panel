@@ -47,14 +47,37 @@ export async function POST(request: NextRequest) {
     const email = (body.email || "").trim().toLowerCase();
     const password = body.password || "";
 
-    if (!fullName || !email || password.length < 8) {
+    if (!fullName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json(
-        { error: "Full name, valid email, and password (min 8 chars) are required." },
+        { error: "Full name and a valid unique email address are required." },
+        { status: 400 }
+      );
+    }
+    if (password.length < 8) {
+      return NextResponse.json(
+        { error: "Password must be at least 8 characters." },
         { status: 400 }
       );
     }
 
     const supabase = getSupabaseAdmin();
+
+    // Prevent raw Postgres duplicate constraint error and give clear guidance
+    const { data: existingAdmin } = await supabase
+      .from("admin_staff_accounts")
+      .select("id, email")
+      .ilike("email", email)
+      .maybeSingle();
+
+    if (existingAdmin) {
+      return NextResponse.json(
+        {
+          error: `An admin account with email "${email}" already exists. Click that admin card to edit permissions, or use a different email address for the new staff member.`,
+        },
+        { status: 409 }
+      );
+    }
+
     const allowedRoles = [
       "SUPER_ADMIN",
       "COMPLIANCE_OFFICER",
@@ -80,27 +103,47 @@ export async function POST(request: NextRequest) {
       .select("*")
       .single();
 
-    if (error) throw new Error(error.message);
-
-    if (body.telegramChatId?.trim()) {
-      await supabase.from("telegram_admin_recipients").upsert(
-        {
-          chat_id: body.telegramChatId.trim(),
-          admin_name: fullName,
-          role,
-          is_active: body.isActive ?? true,
-        },
-        { onConflict: "chat_id" }
-      );
+    if (error) {
+      if (error.code === "23505" || error.message.includes("email_key")) {
+        return NextResponse.json(
+          { error: `Admin email "${email}" already exists.` },
+          { status: 409 }
+        );
+      }
+      throw new Error(error.message);
     }
 
-    await supabase.from("audit_logs").insert({
-      actor_role: "SUPER_ADMIN",
-      action: "ADMIN_STAFF_CREATED",
-      resource_type: "admin_staff_accounts",
-      resource_id: String(data.id),
-      details: { email, role, fullName },
-    });
+    if (body.telegramChatId?.trim()) {
+      try {
+        await supabase
+          .from("telegram_admin_recipients")
+          .upsert(
+            {
+              chat_id: body.telegramChatId.trim(),
+              admin_name: fullName,
+              role,
+              is_active: body.isActive ?? true,
+            },
+            { onConflict: "chat_id" }
+          );
+      } catch {
+        // Non-fatal secondary sync
+      }
+    }
+
+    try {
+      await supabase
+        .from("audit_logs")
+        .insert({
+          actor_role: activeAdmin.role || "SUPER_ADMIN",
+          action: "ADMIN_STAFF_CREATED",
+          resource_type: "admin_staff_accounts",
+          resource_id: String(data.id),
+          details: { email, role, fullName },
+        });
+    } catch {
+      // Non-fatal audit insert
+    }
 
     return NextResponse.json({ ok: true, admin: mapAdminRow(data, false) });
   } catch (err) {
