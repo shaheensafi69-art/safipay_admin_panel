@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/admin-auth";
 import { getSupabaseAdmin, safeSelect } from "@/lib/supabase-admin";
-import { KtapPartnerClient, resolveRuntimeKtapConfig } from "@/lib/ktap/client";
+import { KtapPartnerClient, KTAP_OFFICIAL_BASE_URL, resolveRuntimeKtapConfig } from "@/lib/ktap/client";
 import { encryptVaultCredential } from "@/lib/tatum/security";
 import { ktapErrorToNextResponse, topupCardSafely } from "@/lib/ktap/cards";
 import { runKtapReconciliation } from "@/lib/ktap/ledger";
@@ -158,8 +158,22 @@ export async function POST(request: NextRequest) {
         updated_by: activeAdmin.email,
         updated_at: new Date().toISOString(),
       };
-      if (typeof body.ktapApiKey === "string" && body.ktapApiKey.trim()) {
-        updatePayload.encrypted_ktap_api_key = encryptVaultCredential(body.ktapApiKey.trim());
+      const newKey = typeof body.ktapApiKey === "string" ? body.ktapApiKey.trim() : "";
+      if (typeof body.ktapBaseUrl === "string" && body.ktapBaseUrl.trim() &&
+          body.ktapBaseUrl.trim().replace(/\/+$/, "") !== KTAP_OFFICIAL_BASE_URL) {
+        return NextResponse.json({ error: "Unsupported KTAP API base URL." }, { status: 400 });
+      }
+      if (newKey) {
+        if (newKey.startsWith("PENDING_") || newKey.startsWith("REPLACE_")) {
+          return NextResponse.json({ error: "A real KTAP API key is required." }, { status: 400 });
+        }
+        const candidate = new KtapPartnerClient({ baseUrl: KTAP_OFFICIAL_BASE_URL, apiKey: newKey });
+        await candidate.getMe();
+        updatePayload.encrypted_ktap_api_key = encryptVaultCredential(newKey);
+        updatePayload.ktap_base_url = KTAP_OFFICIAL_BASE_URL;
+        if (!(typeof body.ktapWebhookSecret === "string" && body.ktapWebhookSecret.trim())) {
+          updatePayload.encrypted_ktap_webhook_secret = null;
+        }
       }
       if (typeof body.ktapWebhookSecret === "string" && body.ktapWebhookSecret.trim()) {
         updatePayload.encrypted_ktap_webhook_secret = encryptVaultCredential(
@@ -181,8 +195,29 @@ export async function POST(request: NextRequest) {
         .upsert(updatePayload, { onConflict: "id" });
       if (credErr) throw new Error(credErr.message);
 
+      let activation: "unchanged" | "active" | "webhook_required" = "unchanged";
+      if (newKey && !updatePayload.encrypted_ktap_webhook_secret) {
+        const candidate = new KtapPartnerClient({ baseUrl: KTAP_OFFICIAL_BASE_URL, apiKey: newKey });
+        const target = "https://adminpanelmanage.safipay.net/api/ktap/webhook";
+        try {
+          const existing = await candidate.getWebhookRegistration();
+          if (!existing.webhook?.url || existing.webhook.url === target) {
+            const registered = await candidate.registerWebhook(target, Boolean(existing.webhook?.url));
+            if (registered.secret) {
+              const { error } = await supabase.from("wallet_provider_credentials").update({
+                encrypted_ktap_webhook_secret: encryptVaultCredential(registered.secret),
+                ktap_webhook_url: target,
+              }).eq("id", "tatum_default");
+              if (error) throw new Error("Could not store webhook signing secret.");
+              activation = "active";
+            } else activation = "webhook_required";
+          } else activation = "webhook_required";
+        } catch {
+          activation = "webhook_required";
+        }
+      }
       return NextResponse.json(
-        { ok: true, saved: true },
+        { ok: true, saved: true, activation },
         { headers: { "Cache-Control": "no-store" } }
       );
     }

@@ -71,6 +71,9 @@ export async function ingestTatumWebhook(params: {
     return { accepted: false, status: 400, error: "Invalid JSON webhook payload" };
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { accepted: false, status: 400, error: "Invalid webhook payload" };
+  }
   const txHash = String(body.txId || body.transactionHash || "").trim();
   const contract = String(body.contractAddress || body.asset || "").trim();
   const logIndex = Number.isInteger(body.logIndex) ? Number(body.logIndex) : 0;
@@ -109,7 +112,7 @@ export async function ingestTatumWebhook(params: {
   }
 
   // Process asynchronously after durable receipt (non-blocking fast HTTP 200)
-  const gateway = params.client ?? new TatumGatewayClient({ env });
+  const gateway = params.client ?? new TatumGatewayClient({ env, apiKey: runtimeCfg?.apiKey, webhookBaseUrl: runtimeCfg?.webhookBaseUrl });
   try {
     await processTatumInboxEvent(String(inboxRow.id), gateway);
   } catch (err) {
@@ -130,7 +133,7 @@ export async function ingestTatumWebhook(params: {
  */
 export async function processTatumInboxEvent(
   inboxId: string,
-  client = new TatumGatewayClient()
+  client?: TatumGatewayClient
 ) {
   const supabase = getSupabaseAdmin();
   const { data: inbox } = await supabase
@@ -149,6 +152,11 @@ export async function processTatumInboxEvent(
   const routeCfg = getRouteByNetwork(network, env);
   const body = (inbox.raw_payload || {}) as TatumWebhookPayload;
   const attemptNo = Number(inbox.retry_count || 0) + 1;
+  if (!client) {
+    const cfg = await resolveRuntimeTatumConfig();
+    if (cfg.env !== env) throw new Error("Webhook environment does not match active configuration.");
+    client = await TatumGatewayClient.fromRuntimeConfig();
+  }
 
   try {
     // 1. Validate chain matches route

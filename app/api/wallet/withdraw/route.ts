@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveCardActor } from "@/lib/ktap/cards";
+import { isKycApproved, resolveCardActor } from "@/lib/ktap/cards";
 import { generateIdempotencyKey } from "@/lib/ktap/security";
 import { TatumGatewayClient, resolveRuntimeTatumConfig } from "@/lib/tatum/client";
 import type { SafiAssetSymbol } from "@/lib/tatum/registry";
@@ -14,6 +14,12 @@ export async function POST(request: NextRequest) {
     const actor = await resolveCardActor(request);
     if (!actor || !actor.userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isKycApproved(actor.userId))) {
+      return NextResponse.json(
+        { error: "KYC_REQUIRED", message: "KYC approval is required before requesting a crypto withdrawal." },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     const body = (await request.json()) as Record<string, unknown>;

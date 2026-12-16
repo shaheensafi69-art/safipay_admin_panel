@@ -108,7 +108,7 @@ export async function executeStablecoinToKtapFunding(params: {
 }) {
   const env = getTatumEnvironment();
   const supabase = getSupabaseAdmin();
-  const ktapClient = params.ktapClient ?? new KtapPartnerClient();
+  const ktapClient = params.ktapClient ?? await KtapPartnerClient.fromRuntimeConfig();
 
   // 1. Replay protection via wallet_card_funding_links
   const { data: existingLink } = await supabase

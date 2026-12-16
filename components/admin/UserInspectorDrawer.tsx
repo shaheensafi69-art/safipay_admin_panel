@@ -127,6 +127,11 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
   const [tab, setTab] = useState<TabKey>("identity");
   const [acting, setActing] = useState(false);
   const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"freeze" | "proof" | null>(null);
+  const [reason, setReason] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [reference, setReference] = useState("");
+  const [proofs, setProofs] = useState<Array<{ id: string; transaction_reference: string; instructions: string; status: string; viewUrl: string | null }>>([]);
 
   const reloadDetail = useCallback(async (uid: string) => {
     setLoading(true);
@@ -142,6 +147,16 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    fetch(`/api/admin/proof-requests?userId=${encodeURIComponent(userId)}`, { cache: "no-store" })
+      .then(async (res) => { if (!res.ok) throw new Error("Unable to load document requests"); return res.json(); })
+      .then((data) => { if (active) setProofs(data.requests || []); })
+      .catch(() => { if (active) setProofs([]); });
+    return () => { active = false; };
+  }, [userId]);
 
   useEffect(() => {
     if (!userId) return;
@@ -179,24 +194,55 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
 
   const runAction = async (
     action: "FREEZE" | "UNFREEZE" | "APPROVE_KYC" | "REJECT_KYC",
-    reason?: string
+    reason?: string,
+    instructions?: string
   ) => {
     setActing(true);
     try {
       const res = await fetch(`/api/admin/users/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, reason }),
+        body: JSON.stringify({ action, reason, instructions }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Action failed");
       await reloadDetail(userId);
+      if (json.warning) setError(json.warning);
       onMutated();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Action failed");
+      return false;
     } finally {
       setActing(false);
     }
+  };
+
+  const submitNotice = async () => {
+    if (!instructions.trim() || (dialog === "freeze" && !reason.trim()) || (dialog === "proof" && !reference.trim())) return;
+    if (dialog === "freeze") {
+      if (await runAction("FREEZE", reason, instructions)) {
+        setDialog(null); setReason(""); setInstructions("");
+      }
+      return;
+    }
+    setActing(true);
+    try {
+      const res = await fetch("/api/admin/proof-requests", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, reference, instructions }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to request document");
+      setProofs((old) => [{ ...data.request, viewUrl: null }, ...old]);
+      setDialog(null); setReference(""); setReason(""); setInstructions("");
+    } catch (e) { setError(e instanceof Error ? e.message : "Request failed"); }
+    finally { setActing(false); }
+  };
+
+  const reviewProof = async (id: string, status: string) => {
+    const res = await fetch("/api/admin/proof-requests", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status }) });
+    const data = await res.json();
+    if (!res.ok) { setError(data.error || "Review failed"); return; }
+    setProofs((old) => old.map((p) => p.id === id ? { ...p, status } : p));
   };
 
   const p = detail?.profile ?? {};
@@ -216,6 +262,21 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
+      {dialog && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#173c37]/40 p-4">
+          <form onSubmit={(e) => { e.preventDefault(); void submitNotice(); }} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl">
+            <h2 className="text-xl font-bold text-[#173c37]">{dialog === "freeze" ? "Freeze account" : "Request transaction document"}</h2>
+            <p className="text-sm text-[#5c706a]">These details will be visible to the customer and included in the email.</p>
+            {dialog === "proof" ? <input required maxLength={200} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Transaction reference" className="w-full rounded-xl border p-3" /> :
+              <textarea required maxLength={2000} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for restriction" className="w-full rounded-xl border p-3" />}
+            <textarea required maxLength={2000} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="What the customer needs to do" className="w-full rounded-xl border p-3" />
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => { setDialog(null); setReason(""); setInstructions(""); setReference(""); }}>Cancel</button>
+              <button disabled={acting} className="rounded-xl bg-[#173c37] px-4 py-2 font-bold text-white">Confirm</button>
+            </div>
+          </form>
+        </div>
+      )}
       <button
         type="button"
         aria-label="Close inspector"
@@ -321,12 +382,7 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                   <button
                     type="button"
                     disabled={acting}
-                    onClick={() =>
-                      runAction(
-                        isFrozen ? "UNFREEZE" : "FREEZE",
-                        isFrozen ? undefined : "Manual compliance freeze from Admin Console"
-                      )
-                    }
+                    onClick={() => isFrozen ? void runAction("UNFREEZE") : setDialog("freeze")}
                     className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition disabled:opacity-60 ${
                       isFrozen
                         ? "bg-[#e7f7ef] text-[#1c8559]"
@@ -343,6 +399,10 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                       </>
                     )}
                   </button>
+                  <button type="button" disabled={acting} onClick={() => setDialog("proof")}
+                    className="rounded-xl bg-[#e7f2ef] px-3 py-1.5 text-xs font-bold text-[#173c37]">
+                    Request transaction document
+                  </button>
                   {kycStatus !== "APPROVED" && (
                     <button
                       type="button"
@@ -356,6 +416,18 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                 </div>
               </div>
 
+              {proofs.length > 0 && <section className="space-y-3 rounded-2xl bg-white p-4">
+                <h3 className="font-bold text-[#173c37]">Transaction documents</h3>
+                {proofs.map((proof) => <div key={proof.id} className="space-y-2 border-t border-[#e4ece8] pt-3 text-sm">
+                  <p className="font-semibold">{proof.transaction_reference} · {proof.status}</p>
+                  <p>{proof.instructions}</p>
+                  {proof.viewUrl && <a className="text-[#278b78] underline" href={proof.viewUrl} target="_blank" rel="noreferrer">Open document</a>}
+                  {proof.status === "SUBMITTED" && <div className="flex gap-3">
+                    <button onClick={() => void reviewProof(proof.id, "APPROVED")} className="text-[#1c8559] font-bold">Approve</button>
+                    <button onClick={() => void reviewProof(proof.id, "REJECTED")} className="text-[#c93e3e] font-bold">Reject</button>
+                  </div>}
+                </div>)}
+              </section>}
               {/* Tab Switcher */}
               <div className="flex flex-wrap gap-2">
                 {(

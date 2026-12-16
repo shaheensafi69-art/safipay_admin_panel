@@ -374,12 +374,15 @@ export async function PATCH(request: NextRequest) {
         completed_at: now,
       });
 
-      await supabase.from("notifications").insert({
-        user_id: userId,
-        title: direction === "CREDIT" ? "Wallet Credited" : "Wallet Balance Adjusted",
-        message: `${direction === "CREDIT" ? "+" : "-"}$${amt.toFixed(2)} — ${reason}`,
-        type: "DEPOSITS",
-        is_read: false,
+      const noticeKey = `wallet-adjustment:${walletId}:${now}`;
+      await supabase.rpc("enqueue_customer_push_notice", {
+        p_key: noticeKey,
+        p_user: userId,
+        p_type: "WALLET_ADJUSTMENT",
+        p_payload: {
+          status: direction === "CREDIT" ? "CREDITED" : "DEBITED",
+          amount: amt.toFixed(2), asset: "USD", reason,
+        },
       });
 
       await supabase.from("audit_logs").insert({
@@ -391,29 +394,38 @@ export async function PATCH(request: NextRequest) {
         details: { amountUsd: amt, previousBal: currentBal, nextBal, reason },
       });
 
-      let emailSent = false;
-      if (body.notifyEmail) {
-        const { data: prof } = await supabase
-          .from("profiles")
-          .select("email,first_name,last_name")
-          .eq("id", userId)
-          .maybeSingle();
+      const { data: prof } = await supabase
+        .from("profiles")
+        .select("email,first_name,last_name")
+        .eq("id", userId)
+        .maybeSingle();
 
-        const emailRes = await sendDecisionEmail({
-          to: (prof?.email as string | undefined) || "",
-          fullName: `${prof?.first_name ?? ""} ${prof?.last_name ?? ""}`.trim() || "Customer",
-          category: "WALLET_ADJUSTMENT",
-          status: direction === "CREDIT" ? "CREDITED" : "DEBITED",
-          reason,
-          details: [
-            `Amount: ${direction === "CREDIT" ? "+" : "-"}$${amt.toFixed(2)} USD`,
-            `Updated Available Balance: $${nextBal.toFixed(2)} USD`,
-          ],
+      const emailRes = await sendDecisionEmail({
+        to: (prof?.email as string | undefined) || "",
+        fullName: `${prof?.first_name ?? ""} ${prof?.last_name ?? ""}`.trim() || "Customer",
+        category: "WALLET_ADJUSTMENT",
+        status: direction === "CREDIT" ? "CREDITED" : "DEBITED",
+        reason,
+        details: [
+          `Amount: ${direction === "CREDIT" ? "+" : "-"}$${amt.toFixed(2)} USD`,
+          `Updated Available Balance: $${nextBal.toFixed(2)} USD`,
+        ],
+      });
+      let emailQueued = false;
+      if (!emailRes.sent) {
+        const queued = await supabase.rpc("enqueue_customer_email", {
+          p_key: noticeKey,
+          p_user: userId,
+          p_type: "WALLET_ADJUSTMENT",
+          p_payload: {
+            status: direction === "CREDIT" ? "CREDITED" : "DEBITED",
+            amount: amt.toFixed(2), asset: "USD", reason,
+          },
         });
-        emailSent = emailRes.sent;
+        emailQueued = !queued.error;
       }
 
-      return NextResponse.json({ ok: true, availableBalance: nextBal, emailSent });
+      return NextResponse.json({ ok: true, availableBalance: nextBal, emailSent: emailRes.sent, emailQueued });
     }
 
     return NextResponse.json({ error: "Unsupported wallet action" }, { status: 400 });

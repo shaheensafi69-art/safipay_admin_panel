@@ -80,7 +80,7 @@ export function KtapMonitorClient() {
   const [ktapApiKeyInput, setKtapApiKeyInput] = useState("");
   const [ktapWebhookSecretInput, setKtapWebhookSecretInput] = useState("");
   const [ktapWebhookUrlInput, setKtapWebhookUrlInput] = useState(
-    "https://bustling-pink-squid-88.hostingersite.com/api/ktap/webhook"
+    "https://adminpanelmanage.safipay.net/api/ktap/webhook"
   );
 
   const load = useCallback(async () => {
@@ -119,7 +119,7 @@ export function KtapMonitorClient() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Action failed");
-      setToast({ ok: true, msg: `${label} completed cleanly.` });
+      setToast({ ok: json.activation !== "webhook_required", msg: json.activation === "webhook_required" ? "Key saved. Register the webhook and store its signing secret before issuing cards." : json.activation === "active" ? "Key verified and webhook activated." : `${label} completed cleanly.` });
       await refresh();
     } catch (e) {
       setToast({

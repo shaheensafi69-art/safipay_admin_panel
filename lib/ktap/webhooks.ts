@@ -70,9 +70,16 @@ async function sendInAppNotification(userId: string | null | undefined, title: s
 
 async function sendTelegramPriorityAlert(message: string) {
   const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const chatIdsRaw = (process.env.TELEGRAM_ADMIN_CHAT_IDS || "").trim();
-  if (!token || !chatIdsRaw) return;
-  const chatIds = chatIdsRaw.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!token) return;
+  const { data: recipients, error } = await getSupabaseAdmin()
+    .from("telegram_admin_recipients")
+    .select("chat_id")
+    .eq("is_active", true);
+  if (error) {
+    console.error("Unable to load Telegram alert recipients");
+    return;
+  }
+  const chatIds = [...new Set((recipients || []).map((r) => String(r.chat_id).trim()).filter(Boolean))];
   await Promise.allSettled(
     chatIds.map((chatId) =>
       fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -825,9 +832,10 @@ export async function processVerifiedKtapEvent(envelope: KtapWebhookEnvelope): P
  * the same deduplicating pipeline.
  */
 export async function backfillAndRecoverEvents(
-  client = new KtapPartnerClient(),
+  client?: KtapPartnerClient,
   opts?: { type?: string; since?: string }
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   let page = 1;
   let totalImported = 0;

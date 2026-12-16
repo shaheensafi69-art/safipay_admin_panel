@@ -35,7 +35,7 @@ const UNITS_DECIMALS = 6;
 const UNITS_FACTOR = BigInt(1_000_000);
 
 export function getTatumEnvironment(): SafiCryptoEnv {
-  const raw = (process.env.TATUM_ENVIRONMENT || "testnet").trim().toLowerCase();
+  const raw = (process.env.TATUM_ENVIRONMENT || "mainnet").trim().toLowerCase();
   return raw === "mainnet" ? "mainnet" : "testnet";
 }
 

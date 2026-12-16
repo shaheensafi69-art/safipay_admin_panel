@@ -51,6 +51,7 @@ export function proxy(request: NextRequest) {
   if (
     pathname === "/login" ||
     pathname.startsWith("/api/admin/auth") ||
+    pathname === "/api/cron/customer-email" ||
     pathname.startsWith("/api/ktap/webhook") ||
     pathname.startsWith("/api/webhooks/tatum") ||
     pathname.startsWith("/_next") ||

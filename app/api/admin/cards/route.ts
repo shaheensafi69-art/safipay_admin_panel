@@ -298,12 +298,11 @@ export async function PATCH(request: NextRequest) {
         .eq("id", cardId);
     }
 
-    await supabase.from("notifications").insert({
-      user_id: userId,
-      title: `Virtual Card ${nextStatus}`,
-      message: body.reason?.trim() || `Your Virtual Visa card status was updated to ${nextStatus}.`,
-      type: "CARD_ACTIVITY",
-      is_read: false,
+    await supabase.rpc("enqueue_customer_push_notice", {
+      p_key: `card:${cardId}:${nextStatus}:${now}`,
+      p_user: userId,
+      p_type: "CARD",
+      p_payload: { status: nextStatus, reason: body.reason?.trim() || null },
     });
 
     await supabase.from("audit_logs").insert({
@@ -330,11 +329,22 @@ export async function PATCH(request: NextRequest) {
       reason: body.reason,
       details: [`Card Reference: ${cardId.slice(0, 8)}`],
     });
+    let emailQueued = false;
+    if (!emailRes.sent) {
+      const queued = await supabase.rpc("enqueue_customer_email", {
+        p_key: `card:${cardId}:${nextStatus}:${now}`,
+        p_user: userId,
+        p_type: "CARD",
+        p_payload: { status: nextStatus, reason: body.reason?.trim() || null },
+      });
+      emailQueued = !queued.error;
+    }
 
     return NextResponse.json({
       ok: true,
       nextStatus,
       emailSent: emailRes.sent,
+      emailQueued,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to update card";

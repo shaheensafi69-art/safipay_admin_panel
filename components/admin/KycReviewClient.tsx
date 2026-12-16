@@ -37,6 +37,7 @@ interface KycSubmissionItem {
   frontKey: string;
   backKey: string;
   selfieKey: string;
+  livenessVideoKey: string;
   proofOfAddressKey: string;
   verificationTier: string;
   rejectionReason: string;
@@ -459,12 +460,13 @@ export function KycReviewClient() {
                   </div>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {[
-                    { label: "Document Front", key: selected.frontKey },
-                    { label: "Document Back", key: selected.backKey },
-                    { label: "Live Selfie", key: selected.selfieKey },
-                    { label: "Proof of Address", key: selected.proofOfAddressKey },
+                    { label: "Document Front", key: selected.frontKey, video: false },
+                    { label: "Document Back", key: selected.backKey, video: false },
+                    { label: "Live Selfie", key: selected.selfieKey, video: false },
+                    { label: "Guided Liveness Video", key: selected.livenessVideoKey, video: true },
+                    { label: "Proof of Address", key: selected.proofOfAddressKey, video: false },
                   ].map((doc) => {
                     const url = docViewUrl(doc.key);
                     return (
@@ -486,7 +488,15 @@ export function KycReviewClient() {
                             </a>
                           )}
                         </div>
-                        {url ? (
+                        {url && doc.video ? (
+                          <video
+                            src={url}
+                            controls
+                            playsInline
+                            className="h-44 w-full rounded-xl bg-[#172b28] object-contain"
+                            aria-label={doc.label}
+                          />
+                        ) : url ? (
                           <button
                             type="button"
                             onClick={() => setZoomUrl(url)}

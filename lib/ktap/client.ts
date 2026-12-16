@@ -164,14 +164,13 @@ export function getKtapEnvConfig() {
     .trim()
     .replace(/\/+$/, "");
 
-  const effectiveBaseUrl =
-    baseUrl.includes("api.ktap.io/v1") ? KTAP_OFFICIAL_BASE_URL : baseUrl;
+  const effectiveBaseUrl = KTAP_OFFICIAL_BASE_URL;
 
   const apiKey = (process.env.KTAP_API_KEY || "").trim();
   const webhookSecret = (process.env.KTAP_WEBHOOK_SECRET || "").trim();
   const webhookUrl = (
     process.env.KTAP_WEBHOOK_URL ||
-    "https://bustling-pink-squid-88.hostingersite.com/api/ktap/webhook"
+    "https://adminpanelmanage.safipay.net/api/ktap/webhook"
   ).trim();
 
   const isConfigured =
@@ -185,7 +184,7 @@ export function getKtapEnvConfig() {
     webhookSecret,
     webhookUrl,
     isConfigured,
-    keyPrefix: isConfigured ? `${apiKey.slice(0, 14)}...` : "NOT_CONFIGURED",
+    keyPrefix: isConfigured ? `••••${apiKey.slice(-4)}...` : "NOT_CONFIGURED",
   };
 }
 
@@ -199,7 +198,7 @@ export async function resolveRuntimeKtapConfig() {
   let autoApprove3ds = true;
   let source: "env" | "vault" | "unconfigured" = apiKey ? "env" : "unconfigured";
 
-  if (!apiKey || !webhookSecret) {
+  {
     try {
       const [{ getSupabaseAdmin }, { decryptVaultCredential }] = await Promise.all([
         import("../supabase-admin"),
@@ -213,19 +212,21 @@ export async function resolveRuntimeKtapConfig() {
         .maybeSingle();
 
       if (cred) {
-        if (!apiKey && cred.encrypted_ktap_api_key) {
+        if (cred.encrypted_ktap_api_key) {
           apiKey = decryptVaultCredential(String(cred.encrypted_ktap_api_key));
           source = "vault";
         }
-        if (!webhookSecret && cred.encrypted_ktap_webhook_secret) {
+        if (cred.encrypted_ktap_webhook_secret) {
           webhookSecret = decryptVaultCredential(String(cred.encrypted_ktap_webhook_secret));
         }
         if (!process.env.KTAP_API_BASE_URL && !process.env.KTAP_BASE_URL && cred.ktap_base_url) {
           const b = String(cred.ktap_base_url).trim().replace(/\/+$/, "");
-          baseUrl = b.includes("api.ktap.io/v1") ? KTAP_OFFICIAL_BASE_URL : b;
+          baseUrl = b === KTAP_OFFICIAL_BASE_URL ? b : KTAP_OFFICIAL_BASE_URL;
         }
         if (!process.env.KTAP_WEBHOOK_URL && cred.ktap_webhook_url) {
-          webhookUrl = String(cred.ktap_webhook_url).trim();
+          const storedUrl = String(cred.ktap_webhook_url).trim();
+          webhookUrl = storedUrl.includes("bustling-pink-squid-88.hostingersite.com")
+            ? "https://adminpanelmanage.safipay.net/api/ktap/webhook" : storedUrl;
         }
         if (typeof cred.ktap_auto_approve_3ds === "boolean") {
           autoApprove3ds = cred.ktap_auto_approve_3ds;
@@ -249,7 +250,7 @@ export async function resolveRuntimeKtapConfig() {
     webhookUrl,
     autoApprove3ds,
     isConfigured,
-    keyPrefix: isConfigured ? `${apiKey.slice(0, 14)}...` : "NOT_CONFIGURED",
+    keyPrefix: isConfigured ? `••••${apiKey.slice(-4)}...` : "NOT_CONFIGURED",
     source,
   };
 }
@@ -319,8 +320,8 @@ export class KtapPartnerClient {
     }
   ): Promise<T> {
     await this.ensureRuntimeResolved();
-    if (!this.baseUrl.startsWith("https://")) {
-      throw new KtapApiError(400, "BAD_REQUEST", "KTAP API base URL must use HTTPS.");
+    if (this.baseUrl !== KTAP_OFFICIAL_BASE_URL) {
+      throw new KtapApiError(400, "BAD_REQUEST", "Unsupported KTAP API base URL.");
     }
     if (!this.isConfigured()) {
       throw new KtapApiError(

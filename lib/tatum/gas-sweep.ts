@@ -26,8 +26,9 @@ export interface GasHealthReport {
  * Monitors operational TRX & POL gas reserves and logs alerts before shortages stall withdrawals/sweeps.
  */
 export async function checkTreasuryGasReserves(
-  client = new TatumGatewayClient()
+  client?: TatumGatewayClient
 ): Promise<GasHealthReport> {
+  client ??= await TatumGatewayClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   const env = client.getEnvironment();
   const trxTreasury = (process.env.SAFIPAY_TRON_TREASURY_ADDRESS || "").trim();
@@ -100,8 +101,9 @@ export async function checkTreasuryGasReserves(
  */
 export async function sweepDepositToTreasury(
   depositId: string,
-  client = new TatumGatewayClient()
+  client?: TatumGatewayClient
 ) {
+  client ??= await TatumGatewayClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   const env = client.getEnvironment();
 
@@ -210,8 +212,9 @@ export async function sweepDepositToTreasury(
 }
 
 export async function runStablecoinReconciliation(
-  client = new TatumGatewayClient()
+  client?: TatumGatewayClient
 ) {
+  client ??= await TatumGatewayClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   const env = client.getEnvironment();
 
