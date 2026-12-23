@@ -38,7 +38,11 @@ function attachCorsHeaders(res: NextResponse, origin: string | null): NextRespon
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (pathname.startsWith("/api/cards") || pathname.startsWith("/api/wallet")) {
+  if (
+    pathname.startsWith("/api/cards") ||
+    pathname.startsWith("/api/wallet") ||
+    pathname.startsWith("/api/digital")
+  ) {
     const corsOrigin = resolveCorsOrigin(request);
     if (request.method === "OPTIONS") {
       return attachCorsHeaders(new NextResponse(null, { status: 204 }), corsOrigin);
@@ -53,8 +57,10 @@ export function proxy(request: NextRequest) {
     pathname === "/api/stripe-webhook" ||
     pathname.startsWith("/api/admin/auth") ||
     pathname === "/api/cron/customer-email" ||
+    pathname === "/api/cron/bitrefill-sync" ||
     pathname.startsWith("/api/ktap/webhook") ||
     pathname.startsWith("/api/webhooks/tatum") ||
+    pathname.startsWith("/api/webhooks/bitrefill") ||
     pathname.startsWith("/_next") ||
     pathname.endsWith(".png") ||
     pathname.endsWith(".svg") ||
