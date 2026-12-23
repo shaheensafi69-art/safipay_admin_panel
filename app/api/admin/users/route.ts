@@ -35,6 +35,7 @@ export async function GET(request: NextRequest) {
       usersProfile,
       wallets,
       userWallets,
+      walletAssets,
       cards,
       virtualCards,
       wallesterCards,
@@ -51,6 +52,7 @@ export async function GET(request: NextRequest) {
       safeSelect("users_profile", { orderBy: "created_at" }),
       safeSelect("wallets"),
       safeSelect("user_wallets"),
+      safeSelect("wallet_assets"),
       safeSelect("cards"),
       safeSelect("virtual_cards"),
       safeSelect("wallester_cards"),
@@ -126,6 +128,36 @@ export async function GET(request: NextRequest) {
       cur.pendingUsd += num(w.withhold_balance);
       cur.walletsCount += 1;
       walletByUser.set(uid, cur);
+    }
+
+    const tatumByUser = new Map<
+      string,
+      { totalUsd: number; pendingUsd: number; usdtUsd: number; usdcUsd: number }
+    >();
+    for (const wa of walletAssets) {
+      const uid = str(wa.user_id);
+      if (!uid) continue;
+      const cur = tatumByUser.get(uid) ?? {
+        totalUsd: 0,
+        pendingUsd: 0,
+        usdtUsd: 0,
+        usdcUsd: 0,
+      };
+      const avail = num(wa.available_balance);
+      const pend = num(wa.pending_balance) + num(wa.reserved_balance);
+      const sym = str(wa.asset_symbol).toUpperCase();
+      cur.totalUsd += avail;
+      cur.pendingUsd += pend;
+      if (sym === "USDT") cur.usdtUsd += avail;
+      if (sym === "USDC") cur.usdcUsd += avail;
+      tatumByUser.set(uid, cur);
+    }
+
+    const ktapByUser = new Map<string, number>();
+    for (const vc of virtualCards) {
+      const uid = str(vc.user_id);
+      if (!uid) continue;
+      ktapByUser.set(uid, (ktapByUser.get(uid) ?? 0) + num(vc.card_balance_usd));
     }
 
     const cardsByUser = new Map<string, number>();
@@ -218,6 +250,10 @@ export async function GET(request: NextRequest) {
     let users = Array.from(profileMap.entries()).map(([id, p]) => {
       const auth = authMap.get(id);
       const w = walletByUser.get(id);
+      const tatum = tatumByUser.get(id);
+      const ktapUsd = ktapByUser.get(id) ?? 0;
+      const legacyUsd = w?.totalUsd ?? 0;
+      const tatumUsd = tatum?.totalUsd ?? 0;
       const logSummary = logsByUser.get(id);
       const txStats = txStatsByUser.get(id);
       const sec = securityMap.get(id);
@@ -264,8 +300,13 @@ export async function GET(request: NextRequest) {
         imageUrl: str(p.image_url),
         referralCode: str(p.referral_code),
         preferredLanguage: str(p.preferred_language || p.preferred_lang || "en"),
-        walletBalanceUsd: w?.totalUsd ?? 0,
-        pendingBalanceUsd: w?.pendingUsd ?? 0,
+        legacyWalletUsd: legacyUsd,
+        tatumBalanceUsd: tatumUsd,
+        tatumUsdtUsd: tatum?.usdtUsd ?? 0,
+        tatumUsdcUsd: tatum?.usdcUsd ?? 0,
+        ktapBalanceUsd: ktapUsd,
+        walletBalanceUsd: legacyUsd + tatumUsd + ktapUsd,
+        pendingBalanceUsd: (w?.pendingUsd ?? 0) + (tatum?.pendingUsd ?? 0),
         walletsCount: w?.walletsCount ?? 0,
         cardsCount: cardsByUser.get(id) ?? 0,
         txCount: txStats?.count ?? 0,
@@ -318,6 +359,8 @@ export async function GET(request: NextRequest) {
       pendingKyc: users.filter((u) => u.kycStatus === "PENDING").length,
       frozenUsers: users.filter((u) => u.isFrozen).length,
       totalCustodyUsd: users.reduce((s, u) => s + u.walletBalanceUsd, 0),
+      totalTatumUsd: users.reduce((s, u) => s + u.tatumBalanceUsd, 0),
+      totalKtapUsd: users.reduce((s, u) => s + u.ktapBalanceUsd, 0),
     };
 
     return NextResponse.json(

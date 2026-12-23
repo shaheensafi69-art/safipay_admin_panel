@@ -250,7 +250,49 @@ export function TransfersClient() {
 
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.items.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.items.map((item) => (
+                <div
+                  key={`${item.id}_mob`}
+                  onClick={() => setSelected(item)}
+                  className="cursor-pointer space-y-2 p-4 active:bg-[#f6fbf9]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="rounded bg-[#eaf3f0] px-2 py-0.5 text-[10px] font-extrabold text-[#173c37]">
+                        {item.rail}
+                      </span>
+                      <p className="mt-1 truncate text-xs font-extrabold text-[#172b28]">
+                        {countryFlagEmoji(item.sender.countryCode)}{" "}
+                        {item.sender.fullName} →{" "}
+                        {countryFlagEmoji(item.recipient.countryCode)}{" "}
+                        {item.recipient.fullName}
+                      </p>
+                      <p className="truncate font-mono text-[10.5px] text-[#879a93]">
+                        {item.reference}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono text-sm font-extrabold text-[#172b28]">
+                        {formatUsd(item.amountUsd)}
+                      </p>
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ${statusPillClasses(item.status)}`}
+                      >
+                        {item.status}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] text-[#5c706a]">
+                    <span>Fee: {formatUsd(item.feeUsd)}</span>
+                    <span>{formatDateTime(item.createdAt)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[1060px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -345,7 +387,8 @@ export function TransfersClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <ArrowLeftRight className="mx-auto h-10 w-10 text-[#879a93]" />

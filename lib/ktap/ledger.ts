@@ -95,8 +95,9 @@ export interface ReconciliationResult {
  * Never mutates user balances automatically; flags discrepancies cleanly.
  */
 export async function runKtapReconciliation(
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ): Promise<ReconciliationResult> {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   const me = await client.getMe();
 

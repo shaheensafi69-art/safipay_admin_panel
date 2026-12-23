@@ -30,13 +30,18 @@ type AnyRow = Record<string, unknown>;
 
 interface WalletItem {
   id: string;
-  sourceTable: "wallets" | "user_wallets";
+  sourceTable: "wallets" | "user_wallets" | "wallet_assets";
   userId: string;
   currency: string;
   availableBalance: number;
   withholdBalance: number;
   usdtBalance: number;
   usdcBalance: number;
+  tatumUsdtBalance?: number;
+  tatumUsdcBalance?: number;
+  tatumTotalUsd?: number;
+  ktapCardBalanceUsd?: number;
+  combinedTotalUsd?: number;
   accountNumber: string;
   iban: string;
   bicSwift: string;
@@ -78,6 +83,8 @@ interface WalletsResponse {
     totalUsdCustody: number;
     totalUsdtCustody: number;
     totalUsdcCustody: number;
+    totalTatumCustodyUsd?: number;
+    totalKtapCardBalanceUsd?: number;
     totalCombinedCustodyUsd: number;
     totalPendingWithheldUsd: number;
     totalWalletsCount: number;
@@ -255,7 +262,8 @@ export function WalletsConsoleClient() {
               : formatUsd(data?.summary.totalCombinedCustodyUsd ?? 0)}
           </p>
           <p className="mt-1 text-xs text-white/80">
-            {data?.summary.totalWalletsCount ?? 0} Wallets Tracked
+            Tatum {formatUsd(data?.summary.totalTatumCustodyUsd ?? 0)} • KTAP{" "}
+            {formatUsd(data?.summary.totalKtapCardBalanceUsd ?? 0)}
           </p>
         </div>
 
@@ -410,7 +418,49 @@ export function WalletsConsoleClient() {
       {/* Full Customer Wallets Directory */}
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.wallets.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.wallets.map((w) => (
+                <div
+                  key={`${w.sourceTable}_${w.id}_mob`}
+                  onClick={() => setSelected(w)}
+                  className="cursor-pointer space-y-2 p-4 active:bg-[#f6fbf9]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-[#172b28]">
+                        {countryFlagEmoji(w.owner.countryCode)} {w.owner.fullName}
+                      </p>
+                      <p className="truncate text-[11px] text-[#5c706a]">
+                        {w.owner.safiTag ? `@${w.owner.safiTag} • ` : ""}
+                        {w.owner.email || "—"}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono text-sm font-extrabold text-[#172b28]">
+                        {formatUsd(w.combinedTotalUsd ?? w.availableBalance)}
+                      </p>
+                      <p className="font-mono text-[10px] text-[#278b78]">
+                        Tatum {formatUsd(w.tatumTotalUsd ?? 0)} • KTAP {formatUsd(w.ktapCardBalanceUsd ?? 0)}
+                      </p>
+                      <span className="rounded bg-[#eaf3f0] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#173c37]">
+                        {w.currency}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#5c706a]">
+                    <span>
+                      {w.owner.cardsCount} cards • {w.owner.txCount} txs
+                    </span>
+                    <span className="font-extrabold text-[#173c37]">
+                      Manage →
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[1120px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -466,8 +516,13 @@ export function WalletsConsoleClient() {
                       )}
                     </td>
 
-                    <td className="px-4 py-3.5 text-right font-mono text-sm font-extrabold text-[#172b28]">
-                      {formatUsd(w.availableBalance)}
+                    <td className="px-4 py-3.5 text-right">
+                      <p className="font-mono text-sm font-extrabold text-[#172b28]">
+                        {formatUsd(w.combinedTotalUsd ?? w.availableBalance)}
+                      </p>
+                      <p className="font-mono text-[10px] text-[#278b78]">
+                        Tatum {formatUsd(w.tatumTotalUsd ?? 0)} • KTAP {formatUsd(w.ktapCardBalanceUsd ?? 0)}
+                      </p>
                     </td>
 
                     <td className="px-4 py-3.5 text-right font-mono font-semibold text-[#5c706a]">
@@ -532,7 +587,8 @@ export function WalletsConsoleClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <Wallet className="mx-auto h-10 w-10 text-[#879a93]" />

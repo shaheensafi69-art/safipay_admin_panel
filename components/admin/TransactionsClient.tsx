@@ -204,7 +204,7 @@ export function TransactionsClient() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {["ALL", "CARD", "DEPOSIT", "P2P", "VISA_DIRECT", "WITHDRAWAL", "FEE"].map(
+          {["ALL", "STRIPE", "CARD", "DEPOSIT", "P2P", "VISA_DIRECT", "WITHDRAWAL", "FEE"].map(
             (cat) => (
               <button
                 key={cat}
@@ -262,7 +262,44 @@ export function TransactionsClient() {
 
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.items.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.items.map((tx) => (
+                <div
+                  key={`${tx.id}_mob`}
+                  onClick={() => setSelected(tx)}
+                  className="cursor-pointer space-y-2 p-4 active:bg-[#f6fbf9]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-extrabold text-[#172b28]">
+                        {tx.title}
+                      </p>
+                      <p className="truncate text-[11px] text-[#5c706a]">
+                        {countryFlagEmoji(tx.owner.countryCode)}{" "}
+                        {tx.owner.fullName} • {tx.category}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono text-sm font-extrabold text-[#172b28]">
+                        {formatUsd(tx.amountUsd)}
+                      </p>
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ${statusPillClasses(tx.status)}`}
+                      >
+                        {tx.status}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[10.5px] text-[#879a93]">
+                    <span className="truncate">{tx.referenceId}</span>
+                    <span>{formatDateTime(tx.createdAt)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[1060px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -336,7 +373,8 @@ export function TransactionsClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <ReceiptText className="mx-auto h-10 w-10 text-[#879a93]" />

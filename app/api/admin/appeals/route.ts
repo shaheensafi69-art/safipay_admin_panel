@@ -248,18 +248,12 @@ export async function PATCH(request: NextRequest) {
         .eq("id", userId);
     }
 
-    await supabase.from("notifications").insert({
-      user_id: userId,
-      title:
-        decision === "APPROVED"
-          ? "Address Change Approved"
-          : "Address Change Appeal Update",
-      message:
-        decision === "APPROVED"
-          ? `Your verified residential address has been updated to: ${formattedNewAddress}`
-          : `Your address appeal was not approved: ${notes}`,
-      type: "ACCOUNT",
-      is_read: false,
+    const noticeKey = `address-appeal:${appealId}:${decision}`;
+    await supabase.rpc("enqueue_customer_push_notice", {
+      p_key: noticeKey,
+      p_user: userId,
+      p_type: "ADDRESS_APPEAL",
+      p_payload: { status: decision, reason: notes || null },
     });
 
     await supabase.from("audit_logs").insert({
@@ -297,12 +291,23 @@ export async function PATCH(request: NextRequest) {
         ? [`Requested Address: ${formattedNewAddress}`]
         : undefined,
     });
+    let emailQueued = false;
+    if (!emailResult.sent) {
+      const queued = await supabase.rpc("enqueue_customer_email", {
+        p_key: noticeKey,
+        p_user: userId,
+        p_type: "ADDRESS_APPEAL",
+        p_payload: { status: decision, reason: notes || null },
+      });
+      emailQueued = !queued.error;
+    }
 
     return NextResponse.json({
       ok: true,
       decision,
       emailSent: emailResult.sent,
       emailError: emailResult.error,
+      emailQueued,
       recipientEmail,
     });
   } catch (err) {

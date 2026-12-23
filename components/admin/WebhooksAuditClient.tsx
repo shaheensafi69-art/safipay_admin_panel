@@ -197,7 +197,45 @@ export function WebhooksAuditClient() {
       {tab === "webhooks" ? (
         <section className="clay-surface overflow-hidden rounded-[26px]">
           {data && data.webhooks.length > 0 ? (
-            <div className="overflow-x-auto">
+            <>
+              <div className="divide-y divide-[#eef3f1] md:hidden">
+                {data.webhooks.map((w) => (
+                  <div
+                    key={`${s(w.id)}_mob`}
+                    onClick={() =>
+                      setSelectedPayload({
+                        title: `${s(w.provider)} • ${s(w.event_type)}`,
+                        json: w.payload,
+                      })
+                    }
+                    className="cursor-pointer space-y-2 p-4 active:bg-[#f6fbf9]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="rounded bg-[#eaf3f0] px-2 py-0.5 font-mono text-[10px] font-extrabold text-[#173c37]">
+                          {s(w.provider, "KTAP")}
+                        </span>
+                        <p className="mt-1 truncate font-mono text-xs font-bold text-[#172b28]">
+                          {s(w.event_type)}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ${statusPillClasses(s(w.status, "PROCESSED"))}`}
+                      >
+                        {s(w.status, "PROCESSED")}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[10.5px] text-[#5c706a]">
+                      <span className="max-w-[180px] truncate font-mono">
+                        {s(w.external_event_id)}
+                      </span>
+                      <span>{formatDateTime(s(w.created_at, ""))}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[920px] text-left text-xs">
                 <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                   <tr>
@@ -262,7 +300,8 @@ export function WebhooksAuditClient() {
                   ))}
                 </tbody>
               </table>
-            </div>
+              </div>
+            </>
           ) : (
             <div className="p-12 text-center">
               <Webhook className="mx-auto h-10 w-10 text-[#879a93]" />
@@ -281,7 +320,38 @@ export function WebhooksAuditClient() {
       ) : (
         <section className="clay-surface overflow-hidden rounded-[26px]">
           {data && data.auditLogs.length > 0 ? (
-            <div className="overflow-x-auto">
+            <>
+              <div className="divide-y divide-[#eef3f1] md:hidden">
+                {data.auditLogs.map((a) => (
+                  <div
+                    key={`${s(a.id)}_mob`}
+                    onClick={() =>
+                      setSelectedPayload({
+                        title: `Audit • ${s(a.action)}`,
+                        json: a.details,
+                      })
+                    }
+                    className="cursor-pointer space-y-1.5 p-4 active:bg-[#f6fbf9]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="truncate font-mono text-xs font-extrabold text-[#173c37]">
+                        {s(a.action)}
+                      </p>
+                      <span className="shrink-0 rounded bg-[#eaf3f0] px-2 py-0.5 text-[9.5px] font-extrabold text-[#278b78]">
+                        {s(a.actor_role, "ADMIN")}
+                      </span>
+                    </div>
+                    <p className="truncate text-[11px] font-semibold text-[#172b28]">
+                      {s(a.resource_type)} • {s(a.targetUserLabel)}
+                    </p>
+                    <p className="text-[10px] text-[#879a93]">
+                      {formatDateTime(s(a.created_at, ""))}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[920px] text-left text-xs">
                 <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                   <tr>
@@ -331,7 +401,8 @@ export function WebhooksAuditClient() {
                   ))}
                 </tbody>
               </table>
-            </div>
+              </div>
+            </>
           ) : (
             <div className="p-12 text-center text-sm font-bold text-[#5c706a]">
               {loading ? "Loading audit trail..." : "No admin audit logs recorded yet"}

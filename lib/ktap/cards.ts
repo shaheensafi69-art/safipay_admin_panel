@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession, type AdminAccountPublic } from "@/lib/admin-auth";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
-import { KtapApiError, KtapPartnerClient, normalizeKtapStatus } from "./client";
+import { KtapApiError, KtapPartnerClient, normalizeKtapStatus, resolveRuntimeKtapConfig } from "./client";
 import { recordKtapLedgerEntry } from "./ledger";
 import {
   formatScaledDecimal,
@@ -55,6 +55,26 @@ export async function resolveCardActor(request: NextRequest): Promise<CardActor 
   const { data, error } = await supabase.auth.getUser(token);
   if (error || !data.user) return null;
   return { type: "USER", userId: data.user.id };
+}
+
+export async function isKycApproved(userId: string): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data: restricted, error: restrictionError } = await supabase.rpc("account_is_restricted", { p_user: userId });
+  if (restrictionError || restricted) return false;
+  const { data: verification, error } = await supabase
+    .from("kyc_verifications")
+    .select("status")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) return false;
+  if (verification) {
+    return ["APPROVED", "VERIFIED"].includes(String(verification.status).toUpperCase());
+  }
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles").select("kyc_status").eq("id", userId).maybeSingle();
+  return !profileError && ["APPROVED", "VERIFIED"].includes(String(profile?.kyc_status || "").toUpperCase());
 }
 
 export async function resolveOwnedCard(
@@ -119,8 +139,9 @@ export interface IssueCardParams {
 
 export async function issueVirtualCard(
   params: IssueCardParams,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   if (!params.accepted60DayPolicy) {
     throw new KtapApiError(
       400,
@@ -176,8 +197,7 @@ export async function issueVirtualCard(
     supabase.from("platform_settings").select("*").eq("id", 1).maybeSingle(),
   ]);
 
-  const kycStatus = String(uProf?.kyc_status || pProf?.kyc_status || "UNVERIFIED").toUpperCase();
-  if (kycStatus !== "APPROVED" && kycStatus !== "VERIFIED") {
+  if (!(await isKycApproved(params.userId))) {
     throw new KtapApiError(
       403,
       "FORBIDDEN",
@@ -188,6 +208,15 @@ export async function issueVirtualCard(
     throw new KtapApiError(403, "FORBIDDEN", "Customer account is frozen.");
   }
 
+  // Card activity and 3DS require a verified callback before issuing.
+  const runtime = await resolveRuntimeKtapConfig();
+  if (!runtime.webhookSecret) {
+    throw new KtapApiError(503, "UNAVAILABLE", "Card service webhook is not configured.");
+  }
+  const webhook = await client.getWebhookRegistration();
+  if (webhook.webhook?.url !== runtime.webhookUrl) {
+    throw new KtapApiError(503, "UNAVAILABLE", "Card service webhook registration needs attention.");
+  }
   // Verify provider card allowance & available float balance before ordering
   const me = await client.getMe();
   if (me.cards.total >= me.cards.limit) {
@@ -300,8 +329,9 @@ export async function issueVirtualCard(
 export async function syncCardFromProvider(
   cardIdOrKtapId: string,
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const owned = await resolveOwnedCard(cardIdOrKtapId, actor);
   if (!owned) {
     throw new KtapApiError(404, "NOT_FOUND", "Card not found.");
@@ -337,6 +367,154 @@ export async function syncCardFromProvider(
     .select()
     .single();
 
+  // Reconcile any direct crypto deposit ledger entries or positive provider balance jumps into `card_transactions`
+  if (owned.table === "virtual_cards" && owned.row.user_id) {
+    const { data: directLedgerRows } = await supabase
+      .from("ktap_ledger_entries")
+      .select("*")
+      .eq("ktap_card_id", owned.ktapCardId)
+      .eq("account_code", "CARD_DIRECT_DEPOSIT")
+      .eq("kind", "funding");
+
+    for (const row of directLedgerRows || []) {
+      const ref = String(row.ktap_reference || row.idempotency_key || row.id);
+      const depTxId = ref.startsWith("dep_") ? ref : `dep_${ref}`;
+      const meta = (row.metadata as Record<string, unknown>) || {};
+      const token = String(meta.token || meta.asset || meta.currency || "USDC").toUpperCase();
+      const network = String(meta.network || meta.chain || "CRYPTO").toUpperCase();
+      await supabase.from("card_transactions").upsert(
+        {
+          card_id: owned.row.id,
+          ktap_card_id: owned.ktapCardId,
+          user_id: owned.row.user_id,
+          partner_ref: String(owned.row.user_id),
+          ktap_tx_id: depTxId,
+          tx_type: "DEPOSIT",
+          merchant_name: `Direct Crypto Deposit (${token} • ${network})`,
+          mcc: "0000",
+          billing_amount_usd: String(row.amount_usd || 0),
+          original_amount: String(row.amount_usd || 0),
+          original_currency: token,
+          provider_fee_usd: "0.000000",
+          client_fee_usd: "0.000000",
+          safipay_fee_usd: "0.000000",
+          status: "SETTLED",
+          is_pending: false,
+          occurred_at: String(row.provider_created_at || row.created_at || new Date().toISOString()),
+        },
+        { onConflict: "ktap_tx_id", ignoreDuplicates: true }
+      );
+      const { data: existingPub } = await supabase
+        .from("transactions")
+        .select("id")
+        .eq("user_id", owned.row.user_id)
+        .eq("reference_id", depTxId)
+        .limit(1);
+      if (!existingPub || existingPub.length === 0) {
+        await supabase.from("transactions").insert({
+          user_id: owned.row.user_id,
+          title: `Direct Crypto Deposit (${token} • ${network})`,
+          category: "CARD_DEPOSIT",
+          amount_usd: Number(row.amount_usd || 0),
+          fee_usd: 0,
+          is_credit: true,
+          status: "COMPLETED",
+          reference_id: depTxId,
+        });
+      }
+    }
+
+    const nextScaled = balanceKnown ? parseDecimalScaled(detail.balance_usd) : BigInt(0);
+    if (balanceKnown && nextScaled > BigInt(0)) {
+      const prevScaled = parseDecimalScaled(owned.row.card_balance_usd ?? 0);
+      const hasJump = nextScaled > prevScaled;
+      const { data: allCardDeposits } = await supabase
+        .from("card_transactions")
+        .select("id")
+        .eq("card_id", owned.row.id)
+        .eq("tx_type", "DEPOSIT")
+        .limit(1);
+      const { data: allConfirmedTopups } = await supabase
+        .from("card_topup_operations")
+        .select("id")
+        .eq("card_id", owned.row.id)
+        .eq("direction", "TOPUP")
+        .eq("operation_status", "CONFIRMED")
+        .limit(1);
+
+      const missingInitialHistory =
+        (!allCardDeposits || allCardDeposits.length === 0) &&
+        (!allConfirmedTopups || allConfirmedTopups.length === 0);
+
+      if (hasJump || missingInitialHistory) {
+        const deltaScaled = hasJump ? nextScaled - prevScaled : nextScaled;
+        const deltaStr = formatScaledDecimal(deltaScaled, 4);
+        const sinceIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+        const { data: recentTxs } = await supabase
+          .from("card_transactions")
+          .select("id")
+          .eq("card_id", owned.row.id)
+          .eq("tx_type", "DEPOSIT")
+          .gte("created_at", sinceIso)
+          .limit(1);
+        const { data: recentTopups } = await supabase
+          .from("card_topup_operations")
+          .select("id")
+          .eq("card_id", owned.row.id)
+          .eq("direction", "TOPUP")
+          .eq("operation_status", "CONFIRMED")
+          .gte("created_at", sinceIso)
+          .limit(1);
+
+        if (missingInitialHistory || ((!recentTxs || recentTxs.length === 0) && (!recentTopups || recentTopups.length === 0))) {
+          const syncTxId = missingInitialHistory
+            ? `sync_dep_${owned.ktapCardId}_init`
+            : `sync_dep_${owned.ktapCardId}_${nextScaled.toString()}`;
+          await supabase.from("card_transactions").upsert(
+            {
+              card_id: owned.row.id,
+              ktap_card_id: owned.ktapCardId,
+              user_id: owned.row.user_id,
+              partner_ref: String(owned.row.user_id),
+              ktap_tx_id: syncTxId,
+              tx_type: "DEPOSIT",
+              merchant_name: "Direct Crypto Deposit to Card",
+              mcc: "0000",
+              billing_amount_usd: deltaStr,
+              original_amount: deltaStr,
+              original_currency: "USD",
+              provider_fee_usd: "0.000000",
+              client_fee_usd: "0.000000",
+              safipay_fee_usd: "0.000000",
+              status: "SETTLED",
+              is_pending: false,
+              occurred_at: new Date().toISOString(),
+            },
+            { onConflict: "ktap_tx_id", ignoreDuplicates: true }
+          );
+          const { data: existingPub } = await supabase
+            .from("transactions")
+            .select("id")
+            .eq("user_id", owned.row.user_id)
+            .eq("reference_id", syncTxId)
+            .limit(1);
+          if (!existingPub || existingPub.length === 0) {
+            await supabase.from("transactions").insert({
+              user_id: owned.row.user_id,
+              title: "Direct Crypto Deposit to Card",
+              category: "CARD_DEPOSIT",
+              amount_usd: Number(formatScaledDecimal(deltaScaled, 2)),
+              fee_usd: 0,
+              is_credit: true,
+              status: "COMPLETED",
+              reference_id: syncTxId,
+            });
+          }
+        }
+      }
+    }
+  }
+
   return {
     card: updated || owned.row,
     providerCard: detail.card,
@@ -353,8 +531,12 @@ export async function topupCardSafely(
     idempotencyKey: string;
   },
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  if (!(await isKycApproved(params.userId))) {
+    throw new KtapApiError(403, "FORBIDDEN", "Account is restricted or verification is required.");
+  }
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   if (!validateIdempotencyKey(params.idempotencyKey)) {
     throw new KtapApiError(
       400,
@@ -482,8 +664,9 @@ export async function unloadCardSafely(
     idempotencyKey: string;
   },
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   if (!validateIdempotencyKey(params.idempotencyKey)) {
     throw new KtapApiError(400, "BAD_REQUEST", "Invalid Idempotency-Key format.");
   }
@@ -574,8 +757,12 @@ export async function setCardFrozenState(
   cardIdOrKtapId: string,
   frozen: boolean,
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  if (!frozen && actor.type === "USER" && (!actor.userId || !(await isKycApproved(actor.userId)))) {
+    throw new KtapApiError(403, "FORBIDDEN", "Account access is restricted.");
+  }
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const owned = await resolveOwnedCard(cardIdOrKtapId, actor);
   if (!owned) throw new KtapApiError(404, "NOT_FOUND", "Card not found.");
 
@@ -605,8 +792,9 @@ export async function setCardFrozenState(
 export async function closeCardPermanently(
   cardIdOrKtapId: string,
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const owned = await resolveOwnedCard(cardIdOrKtapId, actor);
   if (!owned) throw new KtapApiError(404, "NOT_FOUND", "Card not found.");
 
@@ -651,8 +839,12 @@ export async function mintCardDetailsAccess(
   cardIdOrKtapId: string,
   mode: "iframe" | "token",
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  if (actor.type === "USER" && (!actor.userId || !(await isKycApproved(actor.userId)))) {
+    throw new KtapApiError(403, "FORBIDDEN", "Account access is restricted.");
+  }
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const owned = await resolveOwnedCard(cardIdOrKtapId, actor);
   if (!owned) throw new KtapApiError(404, "NOT_FOUND", "Card not found.");
 
@@ -684,8 +876,9 @@ export async function respondToThreeDsChallenge(
     approve: boolean;
   },
   actor: CardActor,
-  client = new KtapPartnerClient()
+  client?: KtapPartnerClient
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const owned = await resolveOwnedCard(params.cardIdOrKtapId, actor);
   if (!owned) throw new KtapApiError(404, "NOT_FOUND", "Card not found.");
 
@@ -741,4 +934,18 @@ export async function respondToThreeDsChallenge(
     decision: nextDecision,
     providerResponse: providerResult,
   };
+}
+
+export async function getCardDirectDepositAddresses(
+  cardIdOrKtapId: string,
+  actor: CardActor,
+  client?: KtapPartnerClient
+) {
+  if (actor.type === "USER" && (!actor.userId || !(await isKycApproved(actor.userId)))) {
+    throw new KtapApiError(403, "FORBIDDEN", "Account access is restricted.");
+  }
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
+  const owned = await resolveOwnedCard(cardIdOrKtapId, actor);
+  if (!owned) throw new KtapApiError(404, "NOT_FOUND", "Card not found.");
+  return client.getCardDepositAddresses(owned.ktapCardId);
 }

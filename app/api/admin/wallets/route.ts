@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/admin-auth";
 import { getSupabaseAdmin, safeSelect } from "@/lib/supabase-admin";
-import { sendDecisionEmail } from "@/lib/mailer";
 
 type AnyRow = Record<string, unknown>;
 
@@ -33,6 +32,7 @@ export async function GET(request: NextRequest) {
       wallets,
       userWallets,
       walletBalances,
+      walletAssets,
       systemLedgerAccounts,
       ledgerAccounts,
       ledgerEntries,
@@ -50,6 +50,7 @@ export async function GET(request: NextRequest) {
       safeSelect("wallets", { orderBy: "updated_at" }),
       safeSelect("user_wallets", { orderBy: "updated_at" }),
       safeSelect("wallet_balances"),
+      safeSelect("wallet_assets"),
       safeSelect("system_ledger_accounts"),
       safeSelect("ledger_accounts"),
       safeSelect("ledger_entries", { orderBy: "created_at", limit: 300 }),
@@ -134,6 +135,25 @@ export async function GET(request: NextRequest) {
       multiAssetByUser.set(uid, cur);
     }
 
+    const tatumByUser = new Map<string, { usdt: number; usdc: number; pending: number }>();
+    for (const wa of walletAssets) {
+      const uid = str(wa.user_id);
+      if (!uid) continue;
+      const cur = tatumByUser.get(uid) ?? { usdt: 0, usdc: 0, pending: 0 };
+      const sym = str(wa.asset_symbol).toUpperCase();
+      if (sym === "USDT") cur.usdt += num(wa.available_balance);
+      if (sym === "USDC") cur.usdc += num(wa.available_balance);
+      cur.pending += num(wa.pending_balance) + num(wa.reserved_balance);
+      tatumByUser.set(uid, cur);
+    }
+
+    const ktapByUser = new Map<string, number>();
+    for (const vc of virtualCards) {
+      const uid = str(vc.user_id);
+      if (!uid) continue;
+      ktapByUser.set(uid, (ktapByUser.get(uid) ?? 0) + num(vc.card_balance_usd));
+    }
+
     const normalizeWallet = (w: AnyRow, sourceTable: "wallets" | "user_wallets") => {
       const id = str(w.id);
       const userId = str(w.user_id);
@@ -142,9 +162,12 @@ export async function GET(request: NextRequest) {
       const txStats = txByUser.get(userId);
       const depStats = depositsByUser.get(userId);
       const assets = multiAssetByUser.get(userId);
+      const tatum = tatumByUser.get(userId);
+      const ktapCardUsd = ktapByUser.get(userId) ?? 0;
       const currency = str(w.currency_code || w.currency, "USD").toUpperCase();
       const avail = num(w.available_balance);
       const pending = num(w.withhold_balance);
+      const tatumTotalUsd = (tatum?.usdt ?? 0) + (tatum?.usdc ?? 0);
       const fullName =
         str(prof.full_name) ||
         `${str(prof.first_name)} ${str(prof.last_name)}`.trim() ||
@@ -157,9 +180,14 @@ export async function GET(request: NextRequest) {
         userId,
         currency,
         availableBalance: avail,
-        withholdBalance: pending,
-        usdtBalance: currency === "USDT" ? avail : assets?.usdt ?? 0,
-        usdcBalance: currency === "USDC" ? avail : assets?.usdc ?? 0,
+        withholdBalance: pending + (tatum?.pending ?? 0),
+        usdtBalance: (currency === "USDT" ? avail : assets?.usdt ?? 0) + (tatum?.usdt ?? 0),
+        usdcBalance: (currency === "USDC" ? avail : assets?.usdc ?? 0) + (tatum?.usdc ?? 0),
+        tatumUsdtBalance: tatum?.usdt ?? 0,
+        tatumUsdcBalance: tatum?.usdc ?? 0,
+        tatumTotalUsd,
+        ktapCardBalanceUsd: ktapCardUsd,
+        combinedTotalUsd: avail + tatumTotalUsd + ktapCardUsd,
         accountNumber: str(w.account_number),
         iban: str(w.iban),
         bicSwift: str(w.bic_swift),
@@ -189,22 +217,107 @@ export async function GET(request: NextRequest) {
       };
     };
 
+    const walletUserIds = new Set([
+      ...wallets.map((w) => str(w.user_id)),
+      ...userWallets.map((w) => str(w.user_id)),
+    ]);
+
+    const tatumOnlyWallets = Array.from(
+      new Set([...tatumByUser.keys(), ...ktapByUser.keys()])
+    )
+      .filter((uid) => uid && !walletUserIds.has(uid))
+      .map((uid) => {
+        const prof = profileMap.get(uid) ?? {};
+        const net = netByUser.get(uid);
+        const txStats = txByUser.get(uid);
+        const depStats = depositsByUser.get(uid);
+        const tatum = tatumByUser.get(uid);
+        const ktapCardUsd = ktapByUser.get(uid) ?? 0;
+        const tatumTotalUsd = (tatum?.usdt ?? 0) + (tatum?.usdc ?? 0);
+        const fullName =
+          str(prof.full_name) ||
+          `${str(prof.first_name)} ${str(prof.last_name)}`.trim() ||
+          str(prof.email).split("@")[0] ||
+          "User";
+        return {
+          id: `tatum_ktap_${uid}`,
+          sourceTable: "wallet_assets" as const,
+          userId: uid,
+          currency: "USD",
+          availableBalance: 0,
+          withholdBalance: tatum?.pending ?? 0,
+          usdtBalance: tatum?.usdt ?? 0,
+          usdcBalance: tatum?.usdc ?? 0,
+          tatumUsdtBalance: tatum?.usdt ?? 0,
+          tatumUsdcBalance: tatum?.usdc ?? 0,
+          tatumTotalUsd,
+          ktapCardBalanceUsd: ktapCardUsd,
+          combinedTotalUsd: tatumTotalUsd + ktapCardUsd,
+          accountNumber: "",
+          iban: "",
+          bicSwift: "",
+          bankName: "Tatum Vault & KTAP",
+          status: Boolean(prof.is_blacklisted || prof.is_account_frozen)
+            ? "FROZEN"
+            : "ACTIVE",
+          isPrimary: true,
+          updatedAt: str(prof.updated_at || prof.created_at),
+          owner: {
+            fullName,
+            safiTag: str(prof.safi_tag || prof.safipay_tag),
+            email: str(prof.email),
+            phone: str(prof.phone_number || prof.phone),
+            countryCode: str(
+              prof.country_residence || prof.country_code || net?.countryCode || "AF"
+            ).toUpperCase(),
+            kycStatus: str(prof.kyc_status, "UNVERIFIED").toUpperCase(),
+            isAccountFrozen: Boolean(prof.is_blacklisted || prof.is_account_frozen),
+            cardsCount: cardsByUser.get(uid) ?? 0,
+            txCount: txStats?.count ?? 0,
+            txVolumeUsd: txStats?.volumeUsd ?? 0,
+            depositsVolumeUsd: depStats?.volumeUsd ?? 0,
+            latestIp: net?.ip ?? "",
+            latestDevice: net?.device ?? "",
+            latestCity: net?.city ?? "",
+            recentTransactions: txStats?.items ?? [],
+          },
+        };
+      });
+
     const allWallets = [
       ...wallets.map((w) => normalizeWallet(w, "wallets")),
       ...userWallets.map((w) => normalizeWallet(w, "user_wallets")),
+      ...tatumOnlyWallets,
     ];
 
     let totalUsdCustody = 0;
     let totalUsdtCustody = 0;
     let totalUsdcCustody = 0;
+    let totalTatumCustodyUsd = 0;
+    let totalKtapCardBalanceUsd = 0;
     let totalPendingWithheldUsd = 0;
 
-    for (const w of allWallets) {
-      if (w.currency === "USD") totalUsdCustody += w.availableBalance;
-      else if (w.currency === "USDT") totalUsdtCustody += w.availableBalance;
-      else if (w.currency === "USDC") totalUsdcCustody += w.availableBalance;
-      else totalUsdCustody += w.availableBalance;
-      totalPendingWithheldUsd += w.withholdBalance;
+    for (const wa of walletAssets) {
+      const sym = str(wa.asset_symbol).toUpperCase();
+      const avail = num(wa.available_balance);
+      totalTatumCustodyUsd += avail;
+      if (sym === "USDT") totalUsdtCustody += avail;
+      if (sym === "USDC") totalUsdcCustody += avail;
+      totalPendingWithheldUsd += num(wa.pending_balance) + num(wa.reserved_balance);
+    }
+
+    for (const vc of virtualCards) {
+      totalKtapCardBalanceUsd += num(vc.card_balance_usd);
+    }
+
+    for (const w of [...wallets, ...userWallets]) {
+      const currency = str(w.currency_code || w.currency, "USD").toUpperCase();
+      const avail = num(w.available_balance);
+      if (currency === "USD") totalUsdCustody += avail;
+      else if (currency === "USDT") totalUsdtCustody += avail;
+      else if (currency === "USDC") totalUsdcCustody += avail;
+      else totalUsdCustody += avail;
+      totalPendingWithheldUsd += num(w.withhold_balance);
     }
 
     let filtered = allWallets;
@@ -255,8 +368,10 @@ export async function GET(request: NextRequest) {
           totalUsdCustody,
           totalUsdtCustody,
           totalUsdcCustody,
+          totalTatumCustodyUsd,
+          totalKtapCardBalanceUsd,
           totalCombinedCustodyUsd:
-            totalUsdCustody + totalUsdtCustody + totalUsdcCustody,
+            totalUsdCustody + totalTatumCustodyUsd + totalKtapCardBalanceUsd,
           totalPendingWithheldUsd,
           totalWalletsCount: allWallets.length,
           frozenWalletsCount: allWallets.filter(
@@ -322,98 +437,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (action === "ADJUST_BALANCE") {
-      const amt = Number(body.amountUsd || 0);
-      const direction = body.direction === "DEBIT" ? "DEBIT" : "CREDIT";
-      const reason = body.reason?.trim() || "Admin Treasury Balance Adjustment";
-      if (!Number.isFinite(amt) || amt <= 0) {
-        return NextResponse.json({ error: "Amount must be greater than 0" }, { status: 400 });
-      }
-
-      const table = sourceTable === "user_wallets" ? "user_wallets" : "wallets";
-      const { data: walletRow, error: fetchErr } = await supabase
-        .from(table)
-        .select("*")
-        .eq("id", walletId)
-        .single();
-
-      if (fetchErr || !walletRow) {
-        return NextResponse.json({ error: "Wallet row not found" }, { status: 404 });
-      }
-
-      const currentBal = num(walletRow.available_balance);
-      const nextBal = direction === "CREDIT" ? currentBal + amt : currentBal - amt;
-      if (nextBal < 0) {
-        return NextResponse.json(
-          { error: `Insufficient balance ($${currentBal.toFixed(2)}) for debit.` },
-          { status: 400 }
-        );
-      }
-
-      const { error: updErr } = await supabase
-        .from(table)
-        .update({ available_balance: nextBal, updated_at: now })
-        .eq("id", walletId);
-      if (updErr) throw new Error(updErr.message);
-
-      await supabase.from("transactions").insert({
-        idempotency_key: `admin_adj_${walletId}_${Date.now()}`,
-        user_id: userId,
-        transaction_type: direction === "CREDIT" ? "DEPOSIT" : "FEE_CHARGE",
-        status: "COMPLETED",
-        source_wallet_id: walletId,
-        source_amount: amt,
-        source_currency: str(walletRow.currency_code || walletRow.currency, "USD"),
-        destination_amount: amt,
-        destination_currency: str(walletRow.currency_code || walletRow.currency, "USD"),
-        fee_amount: 0,
-        title:
-          direction === "CREDIT"
-            ? `Admin Credit: ${reason}`
-            : `Admin Adjustment: ${reason}`,
-        metadata: { actor: "SUPER_ADMIN", reason, previousBal: currentBal, nextBal },
-        completed_at: now,
-      });
-
-      await supabase.from("notifications").insert({
-        user_id: userId,
-        title: direction === "CREDIT" ? "Wallet Credited" : "Wallet Balance Adjusted",
-        message: `${direction === "CREDIT" ? "+" : "-"}$${amt.toFixed(2)} — ${reason}`,
-        type: "DEPOSITS",
-        is_read: false,
-      });
-
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        actor_role: "SUPER_ADMIN",
-        action: `WALLET_${direction}`,
-        resource_type: table,
-        resource_id: walletId,
-        details: { amountUsd: amt, previousBal: currentBal, nextBal, reason },
-      });
-
-      let emailSent = false;
-      if (body.notifyEmail) {
-        const { data: prof } = await supabase
-          .from("profiles")
-          .select("email,first_name,last_name")
-          .eq("id", userId)
-          .maybeSingle();
-
-        const emailRes = await sendDecisionEmail({
-          to: (prof?.email as string | undefined) || "",
-          fullName: `${prof?.first_name ?? ""} ${prof?.last_name ?? ""}`.trim() || "Customer",
-          category: "WALLET_ADJUSTMENT",
-          status: direction === "CREDIT" ? "CREDITED" : "DEBITED",
-          reason,
-          details: [
-            `Amount: ${direction === "CREDIT" ? "+" : "-"}$${amt.toFixed(2)} USD`,
-            `Updated Available Balance: $${nextBal.toFixed(2)} USD`,
-          ],
-        });
-        emailSent = emailRes.sent;
-      }
-
-      return NextResponse.json({ ok: true, availableBalance: nextBal, emailSent });
+      return NextResponse.json({ error: "Use the adjustment tool in Users." }, { status: 403 });
     }
 
     return NextResponse.json({ error: "Unsupported wallet action" }, { status: 400 });

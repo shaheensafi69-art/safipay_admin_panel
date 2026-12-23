@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/admin-auth";
 import { getSupabaseAdmin, safeSelect } from "@/lib/supabase-admin";
 import { sendDecisionEmail } from "@/lib/mailer";
+import { TatumGatewayClient, resolveRuntimeTatumConfig } from "@/lib/tatum/client";
+import { redactTatumSecrets } from "@/lib/tatum/security";
 
 type AnyRow = Record<string, unknown>;
 
@@ -136,6 +138,7 @@ export async function GET(request: NextRequest) {
         frontKey: str(row.front_image_url || row.front_r2_key),
         backKey: str(row.back_image_url || row.back_r2_key),
         selfieKey: str(row.selfie_image_url || row.selfie_r2_key),
+        livenessVideoKey: str(row.liveness_video_url),
         proofOfAddressKey: str(row.proof_of_address_url),
         verificationTier: str(row.verification_tier || prof.kyc_tier || "TIER_1"),
         rejectionReason: str(row.rejection_reason || prof.kyc_rejection_reason),
@@ -240,17 +243,26 @@ export async function PATCH(request: NextRequest) {
         : null;
     const notes = body.reviewerNotes?.trim() || null;
 
+    const source = body.sourceTable === "kyc_submissions" ? "kyc_submissions" : "kyc_verifications";
+    const { data: current, error: lookupError } = await supabase.from(source)
+      .select("id,user_id,status").eq("id", submissionId).eq("user_id", userId).maybeSingle();
+    if (lookupError) throw new Error(lookupError.message);
+    if (!current) return NextResponse.json({ error: "Verification not found" }, { status: 404 });
+    if (String(current.status).toUpperCase() !== "PENDING") {
+      return NextResponse.json({ error: "Verification has already been reviewed" }, { status: 409 });
+    }
     if (body.sourceTable === "kyc_submissions") {
-      await supabase
+      const { error } = await supabase
         .from("kyc_submissions")
         .update({
           status: decision,
           admin_notes: notes || cleanReason,
           reviewed_at: now,
         })
-        .eq("id", submissionId);
+        .eq("id", submissionId).eq("user_id", userId).eq("status", current.status);
+      if (error) throw new Error(error.message);
     } else {
-      await supabase
+      const { error } = await supabase
         .from("kyc_verifications")
         .update({
           status: decision,
@@ -259,7 +271,8 @@ export async function PATCH(request: NextRequest) {
           verified_at: decision === "APPROVED" ? now : null,
           updated_at: now,
         })
-        .eq("id", submissionId);
+        .eq("id", submissionId).eq("user_id", userId).eq("status", current.status);
+      if (error) throw new Error(error.message);
     }
 
     await supabase
@@ -279,19 +292,37 @@ export async function PATCH(request: NextRequest) {
       })
       .eq("id", userId);
 
-    await supabase.from("notifications").insert({
-      user_id: userId,
-      title:
-        decision === "APPROVED"
-          ? "Identity Verification Approved"
-          : "Identity Verification Update",
-      message:
-        decision === "APPROVED"
-          ? "Your KYC verification is approved. Virtual Visa card issuance and transfers are now unlocked."
-          : `Your verification requires attention: ${cleanReason}`,
-      type: "VERIFICATION",
-      is_read: false,
+    const noticeResult = await supabase.rpc("enqueue_customer_push_notice", {
+      p_key: `kyc:${submissionId}:${decision}`,
+      p_user: userId,
+      p_type: decision === "APPROVED" ? "KYC_APPROVED" : "KYC_REJECTED",
+      p_payload: { status: decision, reason: cleanReason || notes || null },
     });
+
+    // Auto-provision permanent Tatum MPC wallet & TRON/Polygon deposit addresses on KYC approval
+    let walletProvisioned = false;
+    let walletProvisionError: string | null = null;
+    if (decision === "APPROVED") {
+      try {
+        const runtimeCfg = await resolveRuntimeTatumConfig();
+        if (runtimeCfg.apiKey) {
+          const tatum = new TatumGatewayClient({
+            env: runtimeCfg.env,
+            apiKey: runtimeCfg.apiKey,
+            webhookBaseUrl: runtimeCfg.webhookBaseUrl,
+          });
+          await tatum.provisionUserPermanentWallets(userId);
+          walletProvisioned = true;
+        } else {
+          walletProvisionError = `Tatum ${runtimeCfg.env} API key not configured`;
+        }
+      } catch (walletErr) {
+        walletProvisionError = redactTatumSecrets(
+          walletErr instanceof Error ? walletErr.message : "Wallet provisioning failed"
+        );
+        console.error("Auto wallet provisioning on KYC approval failed:", walletProvisionError);
+      }
+    }
 
     await supabase.from("audit_logs").insert({
       user_id: userId,
@@ -330,12 +361,26 @@ export async function PATCH(request: NextRequest) {
         ? [`Document Type: ${kycRow.document_type}`]
         : undefined,
     });
+    let emailQueued = false;
+    if (!emailResult.sent) {
+      const queued = await supabase.rpc("enqueue_customer_email", {
+        p_key: `kyc:${submissionId}:${decision}`,
+        p_user: userId,
+        p_type: decision === "APPROVED" ? "KYC_APPROVED" : "KYC_REJECTED",
+        p_payload: { status: decision, reason: cleanReason || notes || null },
+      });
+      emailQueued = !queued.error;
+    }
 
     return NextResponse.json({
       ok: true,
       decision,
       emailSent: emailResult.sent,
       emailError: emailResult.error,
+      emailQueued,
+      pushNoticeQueued: !noticeResult.error,
+      walletProvisioned,
+      walletProvisionError,
       recipientEmail,
     });
   } catch (err) {

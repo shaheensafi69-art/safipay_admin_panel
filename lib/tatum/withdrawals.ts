@@ -288,8 +288,9 @@ export async function requestStablecoinWithdrawal(params: {
  */
 export async function executeReservedWithdrawal(
   withdrawalId: string,
-  client = new TatumGatewayClient()
+  client?: TatumGatewayClient
 ) {
+  client ??= await TatumGatewayClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   const { data: wd } = await supabase
     .from("wallet_withdrawals")

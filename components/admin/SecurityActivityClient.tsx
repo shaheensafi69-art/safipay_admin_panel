@@ -262,7 +262,39 @@ export function SecurityActivityClient() {
       {tab === "logs" && (
         <section className="clay-surface overflow-hidden rounded-[26px]">
           {data && data.logs.length > 0 ? (
-            <div className="overflow-x-auto">
+            <>
+              <div className="divide-y divide-[#eef3f1] md:hidden">
+                {data.logs.map((l) => (
+                  <div key={`${l.id}_mob`} className="space-y-1.5 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-extrabold text-[#172b28]">
+                          {l.user.fullName}
+                        </p>
+                        <p className="truncate font-mono text-[10.5px] text-[#278b78]">
+                          {l.eventType} • {l.ipAddress || "—"}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ${statusPillClasses(l.severity)}`}
+                      >
+                        {l.severity}
+                      </span>
+                    </div>
+                    <p className="truncate text-[11px] text-[#5c706a]">
+                      {countryFlagEmoji(l.countryCode)}{" "}
+                      {l.city ? `${l.city}, ` : ""}
+                      {l.countryName || l.countryCode || "Unknown"} •{" "}
+                      {l.deviceModel || l.deviceName}
+                    </p>
+                    <p className="text-[10px] text-[#879a93]">
+                      {formatDateTime(l.createdAt)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[1060px] text-left text-xs">
                 <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                   <tr>
@@ -329,7 +361,8 @@ export function SecurityActivityClient() {
                   ))}
                 </tbody>
               </table>
-            </div>
+              </div>
+            </>
           ) : (
             <div className="p-12 text-center text-sm font-bold text-[#5c706a]">
               {loading ? "Loading login & IP activity..." : "No security events recorded"}
@@ -340,7 +373,46 @@ export function SecurityActivityClient() {
 
       {tab === "pin" && (
         <section className="clay-surface overflow-hidden rounded-[26px]">
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-[#eef3f1] md:hidden">
+            {(data?.securityStates ?? []).map((st) => (
+              <div key={`${st.userId}_mob`} className="space-y-2 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-extrabold text-[#172b28]">
+                      {st.fullName}
+                    </p>
+                    <p className="truncate text-[11px] text-[#5c706a]">
+                      {st.email}
+                    </p>
+                  </div>
+                  {st.failedPinAttempts > 0 || st.lockedUntil ? (
+                    <button
+                      type="button"
+                      onClick={() => unlockPin(st.userId)}
+                      className="clay-badge inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold text-[#1c8559]"
+                    >
+                      <Unlock className="h-3.5 w-3.5" /> Unlock
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1c8559]">
+                      <Lock className="h-3 w-3" /> Healthy
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[#5c706a]">
+                  <span>
+                    {st.isPinEnabled ? "PIN Active" : "No PIN"} •{" "}
+                    {st.isBiometricEnabled ? "Bio On" : "Bio Off"}
+                  </span>
+                  <span className="font-mono font-bold">
+                    Fails: {st.failedPinAttempts}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[820px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>

@@ -40,6 +40,7 @@ interface CardItem {
   cumulative60dVolume: number;
   dailyLimit: number;
   monthlyLimit: number;
+  cardBalanceUsd?: number;
   accepted60DayPolicy: boolean;
   daysSinceActivity: number;
   atDormancyRisk: boolean;
@@ -57,6 +58,8 @@ interface CardItem {
     countryCode: string;
     kycStatus: string;
     walletBalanceUsd: number;
+    tatumBalanceUsd?: number;
+    ktapBalanceUsd?: number;
     latestIp: string;
     latestDevice: string;
   };
@@ -304,7 +307,60 @@ export function CardsConsoleClient() {
       {/* Cards Inventory Table */}
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.cards.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.cards.map((card) => {
+                const pct = Math.min(100, (card.cumulative60dVolume / 200) * 100);
+                return (
+                  <div
+                    key={`${card.sourceTable}_${card.id}_mob`}
+                    onClick={() => setSelected(card)}
+                    className="cursor-pointer space-y-2.5 p-4 active:bg-[#f6fbf9]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono text-sm font-extrabold text-[#172b28]">
+                          •••• {card.last4}{" "}
+                          <span className="text-[11px] font-semibold text-[#5c706a]">
+                            Exp {card.expiryMonth}/{card.expiryYear.slice(-2)}
+                          </span>
+                        </p>
+                        <p className="truncate text-xs font-bold text-[#173c37]">
+                          {countryFlagEmoji(card.owner.countryCode)}{" "}
+                          {card.owner.fullName}
+                        </p>
+                        <p className="truncate text-[11px] text-[#5c706a]">
+                          {card.owner.email}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${statusPillClasses(card.status)}`}
+                      >
+                        {card.status}
+                      </span>
+                    </div>
+                    <div>
+                      <div className="flex justify-between font-mono text-[11px] font-bold">
+                        <span>60d: {formatUsd(card.cumulative60dVolume)} / $200</span>
+                        <span className="text-[#173c37]">
+                          Wallet: {formatUsd(card.owner.walletBalanceUsd)}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#e6eeeb]">
+                        <div
+                          className={`h-full rounded-full ${
+                            pct >= 100 ? "bg-[#249b69]" : "bg-[#278b78]"
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[1040px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -371,8 +427,13 @@ export function CardsConsoleClient() {
                         </div>
                       </td>
 
-                      <td className="px-4 py-3.5 text-right font-mono font-bold text-[#172b28]">
-                        {formatUsd(card.owner.walletBalanceUsd)}
+                      <td className="px-4 py-3.5 text-right">
+                        <p className="font-mono font-extrabold text-[#172b28]">
+                          {formatUsd(card.cardBalanceUsd ?? 0)}
+                        </p>
+                        <p className="font-mono text-[10px] text-[#278b78]">
+                          Tatum {formatUsd(card.owner.tatumBalanceUsd ?? 0)} • All {formatUsd(card.owner.walletBalanceUsd)}
+                        </p>
                       </td>
 
                       <td className="px-4 py-3.5">
@@ -407,7 +468,8 @@ export function CardsConsoleClient() {
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <CreditCard className="mx-auto h-10 w-10 text-[#879a93]" />

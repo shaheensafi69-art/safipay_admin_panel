@@ -5,8 +5,11 @@ import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import {
+  ChevronDown,
   ChevronRight,
   LogOut,
+  Mail,
+  MailPlus,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -35,7 +38,70 @@ export function AdminSidebar({
     role: string;
     email: string;
   } | null>(null);
+  const [emailsExpanded, setEmailsExpanded] = useState<boolean>(
+    pathname.startsWith("/emails")
+  );
+  const [companyMailboxes, setCompanyMailboxes] = useState<string[]>([
+    "compliance@safipay.net",
+    "contact@safipay.net",
+    "info@safipay.net",
+    "legal@safipay.net",
+    "onboarding@safipay.net",
+    "support@safipay.net",
+    "no-reply@safipay.net",
+  ]);
+  const [mailboxCounts, setMailboxCounts] = useState<
+    Record<string, { total: number; unseen: number }>
+  >({});
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (pathname.startsWith("/emails")) {
+      setEmailsExpanded(true);
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    let mounted = true;
+    const refreshCounts = () => {
+      fetch("/api/admin/emails?counts=1", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (!mounted || !json) return;
+          if (Array.isArray(json.mailboxes)) {
+            setCompanyMailboxes(
+              json.mailboxes.map((m: { email: string }) => m.email)
+            );
+          }
+          if (json.counts && typeof json.counts === "object") {
+            setMailboxCounts(json.counts);
+          }
+        })
+        .catch(() => {});
+    };
+    refreshCounts();
+
+    const onMailRead = (e: Event) => {
+      const mailbox = (e as CustomEvent<{ mailbox?: string }>).detail?.mailbox;
+      if (mailbox) {
+        setMailboxCounts((prev) => {
+          const cur = prev[mailbox];
+          if (!cur || cur.unseen <= 0) return prev;
+          return {
+            ...prev,
+            [mailbox]: { ...cur, unseen: Math.max(0, cur.unseen - 1) },
+          };
+        });
+      } else {
+        refreshCounts();
+      }
+    };
+    window.addEventListener("safipay:mail-read", onMailRead);
+    return () => {
+      mounted = false;
+      window.removeEventListener("safipay:mail-read", onMailRead);
+    };
+  }, [pathname]);
 
   useEffect(() => {
     let mounted = true;
@@ -118,7 +184,7 @@ export function AdminSidebar({
       <aside
         aria-label="SafiPay Admin Navigation"
         className={`clay-surface flex h-full flex-col rounded-[28px] transition-all duration-300 ease-out ${
-          isCompact ? "w-[88px] px-3 py-4" : "w-[292px] px-4 py-4"
+          isCompact ? "w-[88px] px-3 py-3" : "w-[292px] px-3.5 py-3"
         }`}
       >
         {/* Top Brand + Collapse Control */}
@@ -241,21 +307,120 @@ export function AdminSidebar({
         )}
 
         {/* Grouped Navigation Items */}
-        <nav className="safi-scroll flex-1 space-y-4 overflow-y-auto pr-0.5">
+        <nav className="flex-1 space-y-2.5 overflow-y-auto pr-0.5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
           {filteredGroups.map((group) => (
             <div key={group.id}>
               {!isCompact ? (
-                <div className="mb-1.5 px-2.5 text-[10px] font-extrabold uppercase tracking-[0.11em] text-[#879a93]">
+                <div className="mb-1 px-2 text-[9.5px] font-extrabold uppercase tracking-[0.11em] text-[#879a93]">
                   {group.title}
                 </div>
               ) : (
-                <div className="mx-auto my-2 h-px w-8 bg-[#e5ece9]" />
+                <div className="mx-auto my-1.5 h-px w-8 bg-[#e5ece9]" />
               )}
 
-              <ul className="space-y-1">
+              <ul className="space-y-0.5">
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = isRouteActive(item);
+
+                  if (item.id === "emails" && !isCompact) {
+                    return (
+                      <li key={item.id} className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setEmailsExpanded((prev) => !prev)}
+                          className={`group flex w-full items-center justify-between rounded-xl px-2 py-1.5 transition-all duration-200 ${
+                            active
+                              ? "clay-primary-pill text-white"
+                              : "text-[#172b28] hover:bg-[#edf5f2]"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                                active
+                                  ? "bg-white/18 text-white"
+                                  : "bg-[#eaf3f0] text-[#173c37] group-hover:bg-white"
+                              }`}
+                            >
+                              <Icon className="h-4 w-4" strokeWidth={2} />
+                            </span>
+                            <span
+                              className={`truncate text-[12.5px] ${
+                                active ? "font-bold text-white" : "font-semibold"
+                              }`}
+                            >
+                              {item.label}
+                            </span>
+                          </div>
+                          <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide ${
+                                active
+                                  ? "bg-white/20 text-white"
+                                  : "border border-[#cde3dc] bg-[#eaf3f0] text-[#1d7463]"
+                              }`}
+                            >
+                              {companyMailboxes.length}
+                            </span>
+                            {emailsExpanded ? (
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 ${
+                                  active ? "text-white/90" : "text-[#5c706a]"
+                                }`}
+                              />
+                            ) : (
+                              <ChevronRight
+                                className={`h-3.5 w-3.5 ${
+                                  active ? "text-white/90" : "text-[#5c706a]"
+                                }`}
+                              />
+                            )}
+                          </div>
+                        </button>
+
+                        {emailsExpanded && (
+                          <ul className="ml-4 space-y-0.5 border-l border-[#d7e6e1] pl-3">
+                            {companyMailboxes.map((mb) => {
+                              const stat = mailboxCounts[mb];
+                              return (
+                                <li key={mb}>
+                                  <Link
+                                    href={`/emails?mailbox=${encodeURIComponent(mb)}`}
+                                    onClick={onCloseMobile}
+                                    className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12px] font-semibold text-[#3c5650] transition hover:bg-[#edf5f2] hover:text-[#172b28]"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <Mail className="h-3.5 w-3.5 shrink-0 text-[#278b78]" />
+                                      <span className="truncate">{mb}</span>
+                                    </span>
+                                    {stat && stat.unseen > 0 && (
+                                      <span
+                                        title={`${stat.unseen} unread (${stat.total} total)`}
+                                        className="shrink-0 rounded-full bg-[#1d7463] px-1.5 py-0.5 text-[10px] font-extrabold text-white"
+                                      >
+                                        {stat.unseen}
+                                      </span>
+                                    )}
+                                  </Link>
+                                </li>
+                              );
+                            })}
+                            <li>
+                              <Link
+                                href="/emails?add=1"
+                                onClick={onCloseMobile}
+                                className="flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-[12px] font-bold text-[#1d7463] transition hover:bg-[#eaf3f0]"
+                              >
+                                <MailPlus className="h-3.5 w-3.5 shrink-0" />
+                                <span>Add New Email</span>
+                              </Link>
+                            </li>
+                          </ul>
+                        )}
+                      </li>
+                    );
+                  }
 
                   return (
                     <li key={item.id}>
@@ -267,10 +432,10 @@ export function AdminSidebar({
                             ? `${item.label} — ${item.description}`
                             : undefined
                         }
-                        className={`group flex items-center rounded-2xl transition-all duration-200 ${
+                        className={`group flex items-center rounded-xl transition-all duration-200 ${
                           isCompact
-                            ? "justify-center p-2.5"
-                            : "justify-between px-2.5 py-2"
+                            ? "justify-center p-2"
+                            : "justify-between px-2 py-1.5"
                         } ${
                           active
                             ? "clay-primary-pill text-white"
@@ -279,22 +444,22 @@ export function AdminSidebar({
                       >
                         <div
                           className={`flex min-w-0 items-center ${
-                            isCompact ? "justify-center" : "gap-2.5"
+                            isCompact ? "justify-center" : "gap-2"
                           }`}
                         >
                           <span
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
                               active
                                 ? "bg-white/18 text-white"
                                 : "bg-[#eaf3f0] text-[#173c37] group-hover:bg-white"
                             }`}
                           >
-                            <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
+                            <Icon className="h-4 w-4" strokeWidth={2} />
                           </span>
 
                           {!isCompact && (
                             <span
-                              className={`truncate text-[13.5px] ${
+                              className={`truncate text-[12.5px] ${
                                 active ? "font-bold text-white" : "font-semibold"
                               }`}
                             >
@@ -383,8 +548,8 @@ export function AdminSidebar({
 
   return (
     <>
-      {/* Desktop Sticky Sidebar */}
-      <div className="hidden lg:sticky lg:top-4 lg:block lg:h-[calc(100vh-2rem)] lg:shrink-0">
+      {/* Desktop Fixed Sidebar */}
+      <div className="hidden lg:fixed lg:inset-y-4 lg:left-4 lg:z-30 lg:block">
         {sidebarBody(false)}
       </div>
 

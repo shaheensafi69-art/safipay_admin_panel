@@ -66,7 +66,7 @@ export function CryptoVaultClient() {
   const [mainnetKeyInput, setMainnetKeyInput] = useState("");
   const [hmacInput, setHmacInput] = useState("");
   const [webhookBaseInput, setWebhookBaseInput] = useState(
-    "https://bustling-pink-squid-88.hostingersite.com"
+    "https://adminpanelmanage.safipay.net"
   );
 
   const load = useCallback(async () => {
@@ -91,8 +91,25 @@ export function CryptoVaultClient() {
   }, [load]);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    let active = true;
+    void load()
+      .then((next) => {
+        if (!active) return;
+        setData(next);
+        setCredEnv(next.environment === "mainnet" ? "mainnet" : "testnet");
+        if (next.tatum.webhookBaseUrl) setWebhookBaseInput(next.tatum.webhookBaseUrl);
+      })
+      .catch((error: unknown) => {
+        if (active) setToast({
+          ok: false,
+          msg: error instanceof Error ? error.message : "Load error",
+        });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [load]);
 
   const runAction = async (label: string, payload: Record<string, unknown>) => {
     setBusy(label);

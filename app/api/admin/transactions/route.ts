@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
       internalTransfers,
       visaDirectTxs,
       ledgerEntries,
+      stripeFunding,
       profiles,
       usersProfile,
       auditLogs,
@@ -44,6 +45,7 @@ export async function GET(request: NextRequest) {
       safeSelect("internal_transfers", { orderBy: "created_at", limit: 1000 }),
       safeSelect("visa_direct_transactions", { orderBy: "created_at", limit: 1000 }),
       safeSelect("ledger_entries", { orderBy: "created_at", limit: 500 }),
+      safeSelect("stripe_funding", { orderBy: "created_at", limit: 1000 }),
       safeSelect("profiles"),
       safeSelect("users_profile"),
       safeSelect("security_audit_logs", { orderBy: "created_at", limit: 1000 }),
@@ -188,6 +190,39 @@ export async function GET(request: NextRequest) {
         metadata: { netAmount: vd.net_amount_usd, recipient: vd.recipient_name },
         owner: ownerOf(str(vd.user_id)),
       })),
+      ...stripeFunding.map((sf) => {
+        const isVault = str(sf.card_id) === "CRYPTO_VAULT";
+        const grossUsd = num(sf.gross) / 100;
+        const stripeFeeUsd = num(sf.processing) / 100;
+        const commissionUsd = num(sf.commission) / 100;
+        const netUsd = num(sf.net) / 100;
+        return {
+          id: `sf_${str(sf.id)}`,
+          sourceTable: "stripe_funding",
+          referenceId: str(sf.intent || sf.id),
+          category: "STRIPE",
+          rawType: isVault ? "STRIPE_TATUM_VAULT" : "STRIPE_KTAP_CARD",
+          title: isVault
+            ? `Stripe Deposit • Tatum ${str(sf.provider_card, "USDC")} Vault`
+            : `Stripe Top-Up • KTAP Card`,
+          amountUsd: grossUsd,
+          feeUsd: stripeFeeUsd + commissionUsd,
+          currency: "USD",
+          status: str(sf.state, "PENDING").toUpperCase(),
+          createdAt: str(sf.created_at),
+          metadata: {
+            intent: sf.intent,
+            charge: sf.charge,
+            netUsd,
+            stripeFeeUsd,
+            safipayCommissionUsd: commissionUsd,
+            destination: sf.card_id,
+            asset: sf.provider_card,
+            live: sf.live,
+          },
+          owner: ownerOf(str(sf.user_id)),
+        };
+      }),
     ];
 
     let filtered = items;
@@ -221,7 +256,9 @@ export async function GET(request: NextRequest) {
           totalCount: items.length,
           totalVolumeUsd: items.reduce((s, i) => s + i.amountUsd, 0),
           totalFeesUsd: items.reduce((s, i) => s + i.feeUsd, 0),
-          completedCount: items.filter((i) => i.status === "COMPLETED").length,
+          completedCount: items.filter((i) =>
+            ["COMPLETED", "CREDITED", "TEST_PAID"].includes(i.status)
+          ).length,
           declinedOrFailedCount: items.filter((i) =>
             ["DECLINED", "FAILED"].includes(i.status)
           ).length,

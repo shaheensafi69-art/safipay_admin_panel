@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/admin-auth";
 import { getSupabaseAdmin, safeSelect } from "@/lib/supabase-admin";
+import { syncRestrictionCards } from "@/lib/account-restrictions";
 
 type AnyRow = Record<string, unknown>;
 
@@ -27,6 +28,7 @@ export async function GET(
       wallets,
       userWallets,
       walletBalances,
+      walletAssets,
       cards,
       virtualCards,
       wallesterCards,
@@ -45,6 +47,7 @@ export async function GET(
       supportThreads,
       notificationPrefs,
       privacySettings,
+      stripeFunding,
     ] = await Promise.all([
       supabase.auth.admin.getUserById(id).catch(() => ({ data: { user: null } })),
       safeSelect("profiles", {
@@ -60,6 +63,9 @@ export async function GET(
         filters: [{ column: "user_id", op: "eq", value: id }],
       }),
       safeSelect("wallet_balances", {
+        filters: [{ column: "user_id", op: "eq", value: id }],
+      }),
+      safeSelect("wallet_assets", {
         filters: [{ column: "user_id", op: "eq", value: id }],
       }),
       safeSelect("cards", {
@@ -145,6 +151,11 @@ export async function GET(
       }),
       safeSelect("privacy_settings", {
         filters: [{ column: "user_id", op: "eq", value: id }],
+      }),
+      safeSelect("stripe_funding", {
+        filters: [{ column: "user_id", op: "eq", value: id }],
+        orderBy: "created_at",
+        limit: 100,
       }),
     ]);
 
@@ -277,8 +288,10 @@ export async function GET(
             }
           : null,
         profile: mergedProfile,
-        wallets: [...wallets, ...userWallets],
+        wallets: [...wallets.map(w => ({ ...w, adjustment_supported: true })), ...userWallets],
         walletBalances,
+        walletAssets,
+        stripeFunding,
         cards: [...virtualCards, ...cards, ...wallesterCards],
         transactions,
         cardTransactions,
@@ -319,6 +332,8 @@ export async function PATCH(
     const body = (await request.json()) as {
       action: "FREEZE" | "UNFREEZE" | "APPROVE_KYC" | "REJECT_KYC";
       reason?: string;
+      instructions?: string;
+      topics?: unknown;
     };
 
     const supabase = getSupabaseAdmin();
@@ -326,26 +341,20 @@ export async function PATCH(
 
     if (body.action === "FREEZE" || body.action === "UNFREEZE") {
       const frozen = body.action === "FREEZE";
-      const reason = frozen
-        ? body.reason?.trim() || "Frozen by SafiPay Compliance Admin"
-        : null;
-
-      await supabase
-        .from("profiles")
-        .update({
-          is_blacklisted: frozen,
-          blacklist_reason: reason,
-          updated_at: now,
-        })
-        .eq("id", id);
-
-      await supabase
-        .from("users_profile")
-        .update({
-          is_account_frozen: frozen,
-          updated_at: now,
-        })
-        .eq("id", id);
+      const reason = body.reason?.trim() || null;
+      const instructions = body.instructions?.trim() || null;
+      if (frozen && (!reason || !instructions || reason.length > 2000 || instructions.length > 2000)) {
+        return NextResponse.json({ error: "Enter a customer facing reason and instructions (up to 2000 characters each)." }, { status: 400 });
+      }
+      const { error: freezeError } = frozen
+        ? await supabase.rpc("admin_freeze_with_topics", {
+            p_user: id, p_reason: reason, p_instructions: instructions,
+            p_topics: body.topics ?? [{ topic: "COMPLIANCE" }],
+          })
+        : await supabase.rpc("admin_set_account_restriction", {
+            p_user: id, p_frozen: false, p_reason: reason, p_instructions: instructions,
+          });
+      if (freezeError) throw new Error(freezeError.message);
 
       await supabase.from("audit_logs").insert({
         user_id: id,
@@ -353,10 +362,12 @@ export async function PATCH(
         action: body.action,
         resource_type: "USER_ACCOUNT",
         resource_id: id,
-        details: { reason },
+        details: { reason, instructions, topics: frozen ? body.topics ?? [] : [] },
       });
 
-      return NextResponse.json({ ok: true, frozen });
+      const cardsSynced = await syncRestrictionCards(id, frozen, activeAdmin);
+      return NextResponse.json({ ok: true, frozen, cardsSynced,
+        warning: cardsSynced ? null : "Account updated. Some card restrictions still need synchronization. Retry this action." });
     }
 
     if (body.action === "APPROVE_KYC" || body.action === "REJECT_KYC") {

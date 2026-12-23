@@ -335,12 +335,11 @@ export async function POST(request: NextRequest) {
         })
         .eq("id", body.threadId);
 
-      await supabase.from("notifications").insert({
-        user_id: body.userId,
-        title: `New Support Reply from ${adminName}`,
-        message: finalMsg.slice(0, 140),
-        type: "IMPORTANT_NOTICES",
-        is_read: false,
+      await supabase.rpc("enqueue_customer_email", {
+        p_key: `support-chat:${body.threadId}:${now}`,
+        p_user: body.userId,
+        p_type: "SUPPORT_REPLY",
+        p_payload: { reason: finalMsg.slice(0, 1000), status: "REPLY" },
       });
 
       return NextResponse.json({ ok: true });
@@ -360,6 +359,12 @@ export async function POST(request: NextRequest) {
         sender_name: adminName,
         message: `Conversation marked ${nextStatus} by ${adminName}.`,
         is_read: false,
+      });
+      await supabase.rpc("enqueue_customer_email", {
+        p_key: `support-chat-status:${body.threadId}:${nextStatus}:${now}`,
+        p_user: body.userId,
+        p_type: "SUPPORT_REPLY",
+        p_payload: { status: nextStatus },
       });
 
       return NextResponse.json({ ok: true, status: nextStatus });
@@ -393,12 +398,12 @@ export async function POST(request: NextRequest) {
         .update({ status: nextStatus, updated_at: now })
         .eq("id", body.ticketId);
 
-      await supabase.from("notifications").insert({
-        user_id: body.userId,
-        title: `Ticket Update (${nextStatus})`,
-        message: `${adminName}: ${finalMsg.slice(0, 120)}`,
-        type: "ACCOUNT",
-        is_read: false,
+      const noticeKey = `support-ticket:${body.ticketId}:${now}`;
+      await supabase.rpc("enqueue_customer_push_notice", {
+        p_key: noticeKey,
+        p_user: body.userId,
+        p_type: "SUPPORT_REPLY",
+        p_payload: { reason: finalMsg.slice(0, 1000), status: nextStatus },
       });
 
       await supabase.from("audit_logs").insert({
@@ -416,7 +421,7 @@ export async function POST(request: NextRequest) {
 
       let emailSent = false;
       let emailError: string | undefined;
-      if (body.notifyEmail) {
+      {
         const [{ data: prof }, { data: ticket }] = await Promise.all([
           supabase
             .from("profiles")
@@ -467,6 +472,15 @@ export async function POST(request: NextRequest) {
         });
         emailSent = res.sent;
         emailError = res.error;
+        if (!res.sent) {
+          const queued = await supabase.rpc("enqueue_customer_email", {
+            p_key: noticeKey,
+            p_user: body.userId,
+            p_type: "SUPPORT_REPLY",
+            p_payload: { reason: finalMsg.slice(0, 1000), status: nextStatus },
+          });
+          if (queued.error) emailError = `${emailError || "Email failed"}; retry queue unavailable`;
+        }
       }
 
       return NextResponse.json({
@@ -479,10 +493,20 @@ export async function POST(request: NextRequest) {
 
     if (body.mode === "UPDATE_TICKET_STATUS" && body.ticketId) {
       const nextStatus = (body.status || "RESOLVED").toUpperCase();
+      const { data: ticket } = await supabase
+        .from("support_tickets").select("user_id").eq("id", body.ticketId).maybeSingle();
       await supabase
         .from("support_tickets")
         .update({ status: nextStatus, updated_at: now })
         .eq("id", body.ticketId);
+      if (ticket?.user_id) {
+        await supabase.rpc("enqueue_customer_email", {
+          p_key: `support-ticket-status:${body.ticketId}:${nextStatus}:${now}`,
+          p_user: ticket.user_id,
+          p_type: "SUPPORT_REPLY",
+          p_payload: { status: nextStatus },
+        });
+      }
       return NextResponse.json({ ok: true, status: nextStatus });
     }
 

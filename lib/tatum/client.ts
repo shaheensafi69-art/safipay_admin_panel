@@ -49,7 +49,7 @@ export async function resolveRuntimeTatumConfig(): Promise<RuntimeTatumConfig> {
   const envHook = (process.env.TATUM_WEBHOOK_HMAC_SECRET || "").trim();
   const envBase = (
     process.env.SAFIPAY_PUBLIC_WEBHOOK_BASE_URL ||
-    "https://bustling-pink-squid-88.hostingersite.com"
+    "https://adminpanelmanage.safipay.net"
   ).trim();
   let env = getTatumEnvironment();
   let testnetApiKey = envTestKey && !envTestKey.startsWith("PENDING_") ? envTestKey : "";
@@ -59,7 +59,7 @@ export async function resolveRuntimeTatumConfig(): Promise<RuntimeTatumConfig> {
   let source: "env" | "vault" | "unconfigured" =
     (env === "mainnet" ? mainnetApiKey : testnetApiKey) ? "env" : "unconfigured";
 
-  if (!testnetApiKey || !mainnetApiKey || !webhookSecret) {
+  {
     try {
       const supabase = getSupabaseAdmin();
       const { data: cred } = await supabase
@@ -137,7 +137,7 @@ export class TatumGatewayClient {
     this.webhookBaseUrl = (
       opts?.webhookBaseUrl ||
       process.env.SAFIPAY_PUBLIC_WEBHOOK_BASE_URL ||
-      "https://bustling-pink-squid-88.hostingersite.com"
+      "https://adminpanelmanage.safipay.net"
     ).replace(/\/+$/, "");
     this.fetchFn = opts?.fetchImpl ?? fetch;
   }
@@ -267,6 +267,9 @@ export class TatumGatewayClient {
       let tatumClientId = mpcRow?.tatum_client_id ? String(mpcRow.tatum_client_id) : "";
       let tatumWalletId = mpcRow?.tatum_wallet_id ? String(mpcRow.tatum_wallet_id) : "";
 
+      if (mpcRow && mpcRow.provisioning_status !== "ACTIVE") {
+        throw new Error("Wallet provisioning requires operator recovery before it can continue.");
+      }
       if (mpcRow && mpcRow.encrypted_client_token && (!tronAddress || !polygonAddress)) {
         const sdk = await this.getSdk();
         // Recover addresses from existing Tatum custodian client
@@ -292,46 +295,42 @@ export class TatumGatewayClient {
         const clientSdk = sdk.initClient({ token: sessionToken });
         const shares = await clientSdk.generateWallet();
 
-        const sharePairIds = [
-          shares.SECP256K1?.id,
-          shares.ED25519?.id,
-        ].filter((x): x is string => Boolean(x));
-
-        if (sharePairIds.length > 0) {
-          await clientSdk.updateSigningSharePairs({
-            body: { signingSharePairIds: sharePairIds, status: "STORED_CLIENT" },
-          });
+        if (!shares.SECP256K1?.share || !shares.SECP256K1.id) {
+          throw new Error("Tatum did not return the required signing share.");
         }
-
+        // Persist the only copy of the signing share before acknowledging storage.
+        const { data: saved, error: saveErr } = await supabase
+          .from("user_mpc_wallets")
+          .insert({
+            user_id: userId,
+            environment: env,
+            tatum_client_id: tatumClientId,
+            tatum_wallet_id: tatumClientId,
+            curve: "SECP256K1",
+            encrypted_secp256k1_share: encryptServerSecret(shares.SECP256K1.share),
+            encrypted_client_token: encryptServerSecret(sessionToken),
+            provisioning_status: "PENDING",
+            idempotency_key: opKey,
+          })
+          .select()
+          .single();
+        if (saveErr) throw new Error(saveErr.message);
+        mpcRow = saved;
+        await clientSdk.updateSigningSharePairs({
+          body: { signingSharePairIds: [shares.SECP256K1.id], status: "STORED_CLIENT" },
+        });
         const details = await clientSdk.getClientDetails();
-        const secpWallet =
-          details.wallets?.find((w) => w.curve === "SECP256K1") || details.wallets?.[0];
+        const secpWallet = details.wallets?.find((w) => w.curve === "SECP256K1");
         tatumWalletId = String(secpWallet?.id || tatumClientId);
         tronAddress = String(details.metadata?.namespaces?.tron?.address || "");
         polygonAddress = String(details.metadata?.namespaces?.eip155?.address || "");
-
-        const { data: insertedMpc, error: mpcErr } = await supabase
-          .from("user_mpc_wallets")
-          .upsert(
-            {
-              user_id: userId,
-              environment: env,
-              tatum_client_id: tatumClientId,
-              tatum_wallet_id: tatumWalletId,
-              curve: "SECP256K1",
-              secp256k1_public_key: secpWallet?.publicKey ?? null,
-              encrypted_secp256k1_share: encryptServerSecret(shares.SECP256K1.share),
-              encrypted_client_token: encryptServerSecret(sessionToken),
-              provisioning_status: "ACTIVE",
-              idempotency_key: opKey,
-            },
-            { onConflict: "user_id,environment" }
-          )
-          .select()
-          .single();
-
-        if (mpcErr) throw new Error(mpcErr.message);
-        mpcRow = insertedMpc;
+        const { error: updateErr } = await supabase.from("user_mpc_wallets").update({
+          tatum_wallet_id: tatumWalletId,
+          secp256k1_public_key: secpWallet?.publicKey ?? null,
+          provisioning_status: "ACTIVE",
+          updated_at: new Date().toISOString(),
+        }).eq("id", saved.id);
+        if (updateErr) throw new Error(updateErr.message);
       }
 
       if (!validateNetworkAddress("TRON", tronAddress)) {
@@ -499,9 +498,8 @@ export class TatumGatewayClient {
         },
       });
       return res.id ? String(res.id) : null;
-    } catch {
-      // Non-fatal during local dev or duplicate subscription; reconciler catches missed events
-      return null;
+    } catch (error) {
+      throw new Error(`Could not register the deposit notification: ${redactTatumSecrets(error instanceof Error ? error.message : "provider error")}`);
     }
   }
 

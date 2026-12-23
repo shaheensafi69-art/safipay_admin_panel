@@ -2,13 +2,15 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  ArrowLeftRight,
   Building2,
   CheckCircle2,
+  Coins,
   CreditCard,
   RefreshCw,
   Save,
   ShieldAlert,
-  SlidersHorizontal,
+  Wallet,
 } from "lucide-react";
 
 interface PlatformSettingsData {
@@ -38,9 +40,12 @@ interface PlatformSettingsData {
   maintenance_mode: boolean;
 }
 
+type FeeCategory = "all" | "ktap" | "tatum" | "stripe" | "p2p";
+
 export function FeeRulesClient() {
   const [settings, setSettings] = useState<PlatformSettingsData | null>(null);
   const [currencies, setCurrencies] = useState<Array<Record<string, unknown>>>([]);
+  const [activeTab, setActiveTab] = useState<FeeCategory>("all");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -82,7 +87,7 @@ export function FeeRulesClient() {
       setSettings(json.settings);
       setToast({
         ok: true,
-        msg: "Live business rules & fee schedule saved to Supabase platform_settings.",
+        msg: "Live business rules & categorized fee schedule saved to Supabase platform_settings.",
       });
     } catch (e) {
       setToast({
@@ -102,19 +107,41 @@ export function FeeRulesClient() {
     );
   }
 
+  const renderField = (f: {
+    key: keyof PlatformSettingsData;
+    label: string;
+    hint: string;
+  }) => (
+    <div key={String(f.key)}>
+      <label className="block text-xs font-bold text-[#172b28]">{f.label}</label>
+      <p className="mb-1.5 text-[10.5px] text-[#879a93]">{f.hint}</p>
+      <input
+        type="number"
+        step="0.01"
+        value={Number(settings[f.key] ?? 0)}
+        onChange={(e) => updateNum(f.key, e.target.value)}
+        className="clay-inset w-full rounded-2xl px-4 py-2.5 font-mono text-sm font-bold text-[#172b28] focus:outline-none"
+      />
+    </div>
+  );
+
+  const show = (cat: Exclude<FeeCategory, "all">) =>
+    activeTab === "all" || activeTab === cat;
+
   return (
     <div className="space-y-5 pb-10">
+      {/* Header + Save */}
       <div className="clay-surface flex flex-wrap items-center justify-between gap-4 rounded-[26px] p-5">
         <div>
           <span className="rounded-full bg-[#eaf3f0] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#278b78]">
-            Live Mobile App + Backend Rule Engine
+            Categorized Rule Engine • KTAP · Tatum · Stripe · P2P
           </span>
           <h2 className="mt-1 text-lg font-extrabold text-[#172b28]">
-            Fees, Card 60-Day Policy, Decline Guard &amp; Ktap Economics
+            Fee &amp; Rule Engine by Rail
           </h2>
           <p className="text-xs text-[#5c706a]">
             Changes saved here immediately synchronize with the Flutter mobile app
-            pricing previews and backend Edge Functions.
+            and backend settlement engines.
           </p>
         </div>
 
@@ -133,6 +160,30 @@ export function FeeRulesClient() {
         </button>
       </div>
 
+      {/* Category Filter Pills */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { id: "all", label: "All Systems" },
+          { id: "ktap", label: "KTAP Virtual Cards" },
+          { id: "tatum", label: "Tatum Crypto Vault" },
+          { id: "stripe", label: "Stripe & Wallets" },
+          { id: "p2p", label: "P2P, Visa Direct & FX" },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id as FeeCategory)}
+            className={`rounded-2xl px-4 py-2 text-xs font-extrabold transition ${
+              activeTab === tab.id
+                ? "clay-primary-pill text-white"
+                : "clay-badge text-[#173c37]"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {toast && (
         <div
           className={`flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs font-bold sm:text-sm ${
@@ -146,232 +197,324 @@ export function FeeRulesClient() {
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-3">
-        {/* Column 1: SafiPay User-Facing Fee Schedule */}
-        <div className="clay-surface space-y-4 rounded-[26px] p-6">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
-            <SlidersHorizontal className="h-4 w-4 text-[#278b78]" />
-            SafiPay Customer Fee Schedule
-          </h3>
-
-          {[
-            {
-              key: "card_issuance_fee_usd",
-              label: "Virtual Visa Issuance Fee (USD)",
-              hint: "Default $8.00 one-time issuance",
-            },
-            {
-              key: "min_initial_card_load_usd",
-              label: "Minimum Initial Card Load (USD)",
-              hint: "Default $10.00 minimum top-up",
-            },
-            {
-              key: "crypto_topup_fee_percent",
-              label: "Crypto Deposit Fee (%)",
-              hint: "Applied on USDT/USDC deposits (3.25%)",
-            },
-            {
-              key: "visa_direct_deposit_fee_percent",
-              label: "Visa Direct Fee (%)",
-              hint: "Push-to-card deposit/payout margin (3.50%)",
-            },
-            {
-              key: "fx_markup_percent",
-              label: "Non-USD FX Markup (%)",
-              hint: "Conversion spread above base rate (0.75%)",
-            },
-            {
-              key: "p2p_transfer_fee_percent",
-              label: "Internal P2P Transfer Fee (%)",
-              hint: "0% = Free instant SafiTag P2P",
-            },
-            {
-              key: "card_monthly_fee_usd",
-              label: "Monthly Card Maintenance Fee (USD)",
-              hint: "Default $2.99/mo per card (Ktap cost $2.00)",
-            },
-            {
-              key: "card_topup_fee_percent",
-              label: "Card Top-Up Fee (%)",
-              hint: "Fee when loading card from wallet (default 1.50%)",
-            },
-            {
-              key: "card_unload_fee_percent",
-              label: "Card Unload Fee (%)",
-              hint: "Fee when unloading card to wallet (default 1.00%)",
-            },
-            {
-              key: "crypto_withdrawal_fee_fixed_usd",
-              label: "Crypto Withdrawal Fixed Fee (USD)",
-              hint: "Default $2.00 + percentage below",
-            },
-            {
-              key: "crypto_withdrawal_fee_percent",
-              label: "Crypto Withdrawal Fee (%)",
-              hint: "Percentage commission on outbound send (default 1.00%)",
-            },
-          ].map((f) => (
-            <div key={f.key}>
-              <label className="block text-xs font-bold text-[#172b28]">
-                {f.label}
-              </label>
-              <p className="mb-1.5 text-[10.5px] text-[#879a93]">{f.hint}</p>
-              <input
-                type="number"
-                step="0.01"
-                value={Number(settings[f.key as keyof PlatformSettingsData] ?? 0)}
-                onChange={(e) =>
-                  updateNum(f.key as keyof PlatformSettingsData, e.target.value)
-                }
-                className="clay-inset w-full rounded-2xl px-4 py-2.5 font-mono text-sm font-bold text-[#172b28] focus:outline-none"
-              />
-            </div>
-          ))}
-        </div>
-
-        {/* Column 2: 60-Day Activity & Decline Guard */}
-        <div className="clay-surface space-y-4 rounded-[26px] p-6">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
-            <ShieldAlert className="h-4 w-4 text-[#c7851c]" />
-            60-Day Dormancy &amp; Decline Rules
-          </h3>
-
-          {[
-            {
-              key: "inactivity_max_days",
-              label: "Card Activity Evaluation Window (Days)",
-              hint: "Mandatory consecutive days window (60)",
-            },
-            {
-              key: "inactivity_min_volume_usd",
-              label: "Minimum Qualifying Volume (USD)",
-              hint: "Cards below this threshold auto-close on Day 60 ($200)",
-            },
-            {
-              key: "free_declines_per_month",
-              label: "Free Declines Allowed / Month",
-              hint: "Grace declines before fee/freeze guard (3)",
-            },
-            {
-              key: "decline_penalty_usd",
-              label: "Excessive Decline Penalty (USD)",
-              hint: "Applied per excessive decline if contractually enabled ($0.30)",
-            },
-            {
-              key: "max_decline_rate_percent",
-              label: "Issuer Decline Rate Ceiling (%)",
-              hint: "Ktap hard compliance threshold (20.0%)",
-            },
-          ].map((f) => (
-            <div key={f.key}>
-              <label className="block text-xs font-bold text-[#172b28]">
-                {f.label}
-              </label>
-              <p className="mb-1.5 text-[10.5px] text-[#879a93]">{f.hint}</p>
-              <input
-                type="number"
-                step="0.01"
-                value={Number(settings[f.key as keyof PlatformSettingsData] ?? 0)}
-                onChange={(e) =>
-                  updateNum(f.key as keyof PlatformSettingsData, e.target.value)
-                }
-                className="clay-inset w-full rounded-2xl px-4 py-2.5 font-mono text-sm font-bold text-[#172b28] focus:outline-none"
-              />
-            </div>
-          ))}
-
-          <div className="clay-inset flex items-center justify-between rounded-2xl p-4">
-            <div>
-              <p className="text-xs font-extrabold text-[#172b28]">
-                Emergency Maintenance Mode
-              </p>
-              <p className="text-[10.5px] text-[#879a93]">
-                Pause new card issuance &amp; funding during upgrades
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={settings.maintenance_mode}
-              onChange={(e) =>
-                setSettings({ ...settings, maintenance_mode: e.target.checked })
-              }
-              className="h-5 w-5 accent-[#278b78]"
-            />
-          </div>
-        </div>
-
-        {/* Column 3: Ktap Commercial Terms & Supported Currencies */}
-        <div className="space-y-5">
+      {/* Categorized Sections */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* 1. KTAP Virtual Cards */}
+        {show("ktap") && (
           <div className="clay-surface space-y-4 rounded-[26px] p-6">
-            <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
-              <Building2 className="h-4 w-4 text-[#278b78]" />
-              Ktap B2B Cost Model (P&amp;L Engine)
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
+                <CreditCard className="h-4 w-4 text-[#278b78]" />
+                1. KTAP Virtual Cards &amp; Issuance
+              </h3>
+              <span className="rounded-full bg-[#eaf3f0] px-2.5 py-0.5 text-[10px] font-extrabold text-[#1d7463]">
+                KTAP
+              </span>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {[
+                {
+                  key: "card_issuance_fee_usd",
+                  label: "Card Issuance Fee (USD)",
+                  hint: "Default $8.00 one-time issuance",
+                },
+                {
+                  key: "min_initial_card_load_usd",
+                  label: "Minimum Initial Load (USD)",
+                  hint: "Default $10.00 minimum",
+                },
+                {
+                  key: "card_monthly_fee_usd",
+                  label: "Monthly Card Fee (USD)",
+                  hint: "Default $2.99/mo (KTAP cost $2.00)",
+                },
+                {
+                  key: "card_topup_fee_percent",
+                  label: "Wallet -> Card Top-Up (%)",
+                  hint: "Default 1.50%",
+                },
+                {
+                  key: "card_unload_fee_percent",
+                  label: "Card -> Wallet Unload (%)",
+                  hint: "Default 1.00%",
+                },
+                {
+                  key: "inactivity_max_days",
+                  label: "60-Day Activity Window (Days)",
+                  hint: "Mandatory evaluation window (60)",
+                },
+                {
+                  key: "inactivity_min_volume_usd",
+                  label: "Minimum Qualifying Spend (USD)",
+                  hint: "Auto-close below threshold ($200)",
+                },
+                {
+                  key: "free_declines_per_month",
+                  label: "Free Declines / Month",
+                  hint: "Grace declines before penalty (3)",
+                },
+                {
+                  key: "decline_penalty_usd",
+                  label: "Decline Penalty (USD)",
+                  hint: "Per excessive decline ($0.30)",
+                },
+                {
+                  key: "max_decline_rate_percent",
+                  label: "Decline Rate Ceiling (%)",
+                  hint: "KTAP hard compliance limit (20%)",
+                },
+              ].map((f) =>
+                renderField({
+                  key: f.key as keyof PlatformSettingsData,
+                  label: f.label,
+                  hint: f.hint,
+                })
+              )}
+            </div>
+          </div>
+        )}
 
-            {[
-              {
-                key: "ktap_monthly_per_card_usd",
-                label: "Ktap Monthly Fee Per Open Card (USD)",
-                hint: "Default $2.00 / month / card",
-              },
-              {
-                key: "ktap_funding_fee_percent",
-                label: "Ktap Card Funding Fee (%)",
-                hint: "Default 2.00% commercial proposal rate",
-              },
-              {
-                key: "ktap_usd_tx_percent",
-                label: "Ktap USD Spend Fee (%)",
-                hint: "Default 1.50%",
-              },
-              {
-                key: "ktap_fx_tx_percent",
-                label: "Ktap Non-USD FX Spend Fee (%)",
-                hint: "Default 3.00%",
-              },
-              {
-                key: "ktap_monthly_minimum_usd",
-                label: "Ktap Monthly Minimum Commitment (USD)",
-                hint: "Default $2,000.00",
-              },
-            ].map((f) => (
-              <div key={f.key}>
-                <label className="block text-xs font-bold text-[#172b28]">
-                  {f.label}
-                </label>
-                <p className="mb-1 text-[10.5px] text-[#879a93]">{f.hint}</p>
+        {/* 2. KTAP B2B Provider Economics */}
+        {show("ktap") && (
+          <div className="clay-surface space-y-4 rounded-[26px] p-6">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
+                <Building2 className="h-4 w-4 text-[#278b78]" />
+                2. KTAP B2B Provider Cost Model (P&amp;L)
+              </h3>
+              <span className="rounded-full bg-[#eaf3f0] px-2.5 py-0.5 text-[10px] font-extrabold text-[#1d7463]">
+                KTAP Cost
+              </span>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {[
+                {
+                  key: "ktap_monthly_per_card_usd",
+                  label: "KTAP Monthly / Open Card (USD)",
+                  hint: "Default $2.00 / month / card",
+                },
+                {
+                  key: "ktap_funding_fee_percent",
+                  label: "KTAP Funding Fee (%)",
+                  hint: "Default 2.00% commercial rate",
+                },
+                {
+                  key: "ktap_usd_tx_percent",
+                  label: "KTAP USD Spend Fee (%)",
+                  hint: "Default 1.50%",
+                },
+                {
+                  key: "ktap_fx_tx_percent",
+                  label: "KTAP Non-USD FX Spend (%)",
+                  hint: "Default 3.00%",
+                },
+                {
+                  key: "ktap_monthly_minimum_usd",
+                  label: "KTAP Monthly Minimum (USD)",
+                  hint: "Default $2,000.00",
+                },
+              ].map((f) =>
+                renderField({
+                  key: f.key as keyof PlatformSettingsData,
+                  label: f.label,
+                  hint: f.hint,
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3. Tatum Crypto Vault & On-Chain */}
+        {show("tatum") && (
+          <div className="clay-surface space-y-4 rounded-[26px] p-6">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
+                <Coins className="h-4 w-4 text-[#278b78]" />
+                3. Tatum Crypto Vault &amp; On-Chain Rails
+              </h3>
+              <span className="rounded-full bg-[#eaf3f0] px-2.5 py-0.5 text-[10px] font-extrabold text-[#1d7463]">
+                Tatum
+              </span>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {[
+                {
+                  key: "crypto_topup_fee_percent",
+                  label: "USDT / USDC Deposit Fee (%)",
+                  hint: "Applied on TRC-20 & Polygon deposits (3.25%)",
+                },
+                {
+                  key: "deposit_fee_fixed_usd",
+                  label: "Fixed Deposit Fee (USD)",
+                  hint: "Flat on-chain processing fee (default $0.00)",
+                },
+                {
+                  key: "crypto_withdrawal_fee_fixed_usd",
+                  label: "Crypto Withdrawal Fixed (USD)",
+                  hint: "Network & gas allocation (default $2.00)",
+                },
+                {
+                  key: "crypto_withdrawal_fee_percent",
+                  label: "Crypto Withdrawal Fee (%)",
+                  hint: "Percentage commission on outbound send (1.00%)",
+                },
+              ].map((f) =>
+                renderField({
+                  key: f.key as keyof PlatformSettingsData,
+                  label: f.label,
+                  hint: f.hint,
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 4. Stripe Card & Express Wallets */}
+        {show("stripe") && (
+          <div className="clay-surface space-y-4 rounded-[26px] p-6">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
+                <Wallet className="h-4 w-4 text-[#278b78]" />
+                4. Stripe Checkout (Card, Apple Pay, Google Pay, PayPal)
+              </h3>
+              <span className="rounded-full bg-[#eaf3f0] px-2.5 py-0.5 text-[10px] font-extrabold text-[#1d7463]">
+                Stripe
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="clay-inset rounded-2xl p-3.5">
+                <div className="text-[11px] font-bold text-[#5c706a]">
+                  Stripe Processing
+                </div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-[#172b28]">
+                  3.00%
+                </div>
+                <div className="text-[10px] text-[#879a93]">
+                  STRIPE_PROCESSING_BPS=300
+                </div>
+              </div>
+              <div className="clay-inset rounded-2xl p-3.5">
+                <div className="text-[11px] font-bold text-[#5c706a]">
+                  SafiPay Commission
+                </div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-[#172b28]">
+                  3.00%
+                </div>
+                <div className="text-[10px] text-[#879a93]">
+                  SAFIPAY_COMMISSION_BPS=300
+                </div>
+              </div>
+              <div className="clay-inset rounded-2xl p-3.5">
+                <div className="text-[11px] font-bold text-[#5c706a]">
+                  Combined Customer Fee
+                </div>
+                <div className="mt-1 font-mono text-lg font-extrabold text-[#1d7463]">
+                  6.00%
+                </div>
+                <div className="text-[10px] text-[#879a93]">
+                  Min $10.00 • Server Enforced
+                </div>
+              </div>
+            </div>
+            <p className="text-xs leading-relaxed text-[#5c706a]">
+              Apple Pay, Google Pay, PayPal, and Card Checkout use Stripe
+              PaymentIntents with{" "}
+              <code className="rounded bg-[#edf5f2] px-1.5 py-0.5 font-mono text-[11px]">
+                automatic_payment_methods
+              </code>{" "}
+              and settle atomically to Tatum Crypto Vault or KTAP Visa Card.
+            </p>
+          </div>
+        )}
+
+        {/* 5. P2P Transfers, Visa Direct & FX + System Guard */}
+        {show("p2p") && (
+          <div className="clay-surface space-y-4 rounded-[26px] p-6 lg:col-span-2">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#173c37]">
+                <ArrowLeftRight className="h-4 w-4 text-[#278b78]" />
+                5. P2P Transfers, Visa Direct, FX &amp; Emergency Controls
+              </h3>
+              <span className="rounded-full bg-[#eaf3f0] px-2.5 py-0.5 text-[10px] font-extrabold text-[#1d7463]">
+                Transfers &amp; FX
+              </span>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  key: "p2p_transfer_fee_percent",
+                  label: "Internal P2P Fee (%)",
+                  hint: "0% = Free @SafiTag P2P",
+                },
+                {
+                  key: "p2p_transfer_fee_flat_usd",
+                  label: "Internal P2P Flat (USD)",
+                  hint: "Default $0.00",
+                },
+                {
+                  key: "visa_direct_deposit_fee_percent",
+                  label: "Visa Direct Fee (%)",
+                  hint: "Push-to-card payout (3.50%)",
+                },
+                {
+                  key: "fx_markup_percent",
+                  label: "Non-USD FX Markup (%)",
+                  hint: "Conversion spread (0.75%)",
+                },
+              ].map((f) =>
+                renderField({
+                  key: f.key as keyof PlatformSettingsData,
+                  label: f.label,
+                  hint: f.hint,
+                })
+              )}
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="clay-inset flex items-center justify-between rounded-2xl p-4">
+                <div className="flex items-center gap-3">
+                  <ShieldAlert className="h-5 w-5 text-[#c7851c]" />
+                  <div>
+                    <p className="text-xs font-extrabold text-[#172b28]">
+                      Emergency Maintenance Mode
+                    </p>
+                    <p className="text-[10.5px] text-[#879a93]">
+                      Pause new card issuance &amp; funding during upgrades
+                    </p>
+                  </div>
+                </div>
                 <input
-                  type="number"
-                  step="0.01"
-                  value={Number(settings[f.key as keyof PlatformSettingsData] ?? 0)}
+                  type="checkbox"
+                  checked={settings.maintenance_mode}
                   onChange={(e) =>
-                    updateNum(f.key as keyof PlatformSettingsData, e.target.value)
+                    setSettings({
+                      ...settings,
+                      maintenance_mode: e.target.checked,
+                    })
                   }
-                  className="clay-inset w-full rounded-2xl px-4 py-2 font-mono text-sm font-bold text-[#172b28] focus:outline-none"
+                  className="h-5 w-5 accent-[#278b78]"
                 />
               </div>
-            ))}
-          </div>
 
-          {currencies.length > 0 && (
-            <div className="clay-surface rounded-[26px] p-5">
-              <h3 className="mb-3 flex items-center gap-1.5 text-xs font-extrabold uppercase text-[#173c37]">
-                <CreditCard className="h-3.5 w-3.5 text-[#278b78]" />
-                Configured Assets ({currencies.length})
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {currencies.map((c) => (
-                  <span
-                    key={String(c.code)}
-                    className="clay-badge rounded-xl px-3 py-1.5 font-mono text-xs font-bold text-[#172b28]"
-                  >
-                    {String(c.code)} • {String(c.name)}
+              {currencies.length > 0 && (
+                <div className="clay-inset flex flex-wrap items-center gap-2 rounded-2xl p-4">
+                  <span className="mr-1 text-[11px] font-extrabold uppercase text-[#173c37]">
+                    Assets ({currencies.length}):
                   </span>
-                ))}
-              </div>
+                  {currencies.map((c) => (
+                    <span
+                      key={String(c.code)}
+                      className="rounded-xl bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-[#172b28]"
+                    >
+                      {String(c.code)} • {String(c.name)}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

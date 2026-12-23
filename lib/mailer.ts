@@ -393,3 +393,66 @@ export async function sendSupportTicketEmail(params: {
     };
   }
 }
+
+export async function sendCustomerEventEmail(params: {
+  to: string;
+  fullName: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+}): Promise<EmailSendResult> {
+  const events: Record<string, { heading: string; message: string; badge: string }> = {
+    ACCOUNT_FROZEN: { heading: "Your account has been restricted", message: "Financial activity is currently restricted. Review the instructions in your SafiPay app or contact support.", badge: "Account security" },
+    ACCOUNT_REOPENED: { heading: "Your account access has been restored", message: "Your account restriction has been removed. Available services can now be accessed in SafiPay.", badge: "Account security" },
+    PROOF_REQUEST: { heading: "Documentation required for a transaction", message: "Our compliance team needs supporting documentation for a transaction. Open SafiPay to securely submit the requested document.", badge: "Action required" },
+    LOGIN: { heading: "New sign in to SafiPay", message: "A new session was created for your account. If this was not you, secure your account and contact support immediately.", badge: "Security alert" },
+    DEPOSIT: { heading: "Your deposit has been credited", message: "A deposit was credited to your SafiPay account.", badge: "Deposit" },
+    WITHDRAWAL: { heading: "Withdrawal status update", message: "Your withdrawal status has changed. Open SafiPay for the latest details.", badge: "Withdrawal" },
+    TRANSFER: { heading: "Transfer confirmation", message: "A transfer was recorded on your SafiPay account.", badge: "Transfer" },
+    PAYMENT: { heading: "Payment status update", message: "A payment was recorded on your SafiPay account.", badge: "Payment" },
+    CARD: { heading: "Virtual card status update", message: "An administrative action changed a virtual card on your SafiPay account.", badge: "Card security" },
+    WALLET_ADJUSTMENT: { heading: "Wallet balance update", message: "An authorized SafiPay wallet adjustment was recorded.", badge: "Wallet activity" },
+    SUPPORT_REPLY: { heading: "New reply from SafiPay Support", message: "Our support team sent you a new message. Sign in to SafiPay to review it.", badge: "Support update" },
+    ADDRESS_APPEAL: { heading: "Address appeal reviewed", message: "Our compliance team reviewed your address appeal. Open SafiPay to review the decision.", badge: "Account update" },
+    PASSWORD_CHANGED: { heading: "Your SafiPay password was changed", message: "A password change was recorded for your account. Contact SafiPay Support immediately if you did not make this change.", badge: "Security alert" },
+    EMAIL_CHANGED: { heading: "Your SafiPay email was changed", message: "An account email change was recorded. Contact SafiPay Support immediately if you did not make this change.", badge: "Security alert" },
+    PHONE_CHANGED: { heading: "Your SafiPay phone number was changed", message: "An account phone number change was recorded. Contact SafiPay Support immediately if you did not make this change.", badge: "Security alert" },
+    PROOF_REVIEWED: { heading: "Transaction document review completed", message: "Our compliance team completed a review of your transaction document. Open SafiPay for the outcome.", badge: "Compliance update" },
+  };
+  const event = events[params.eventType];
+  if (!event || !params.to.includes("@")) return { sent: false, error: "Invalid event or recipient" };
+  try {
+    const isSupport = params.eventType === "SUPPORT_REPLY";
+    const transport = getSmtpTransporter(isSupport ? "support" : "security");
+    const fromName = isSupport
+      ? (process.env.SUPPORT_SMTP_FROM_NAME || "SafiPay Support").trim()
+      : (process.env.SMTP_FROM_NAME || "SafiPay Security").trim();
+    const fromEmail = isSupport
+      ? (process.env.SUPPORT_SMTP_FROM_EMAIL || "support@safipay.net").trim()
+      : (process.env.SMTP_FROM_EMAIL || "no-reply@safipay.net").trim();
+    const p = params.payload;
+    const lines = [
+      p.reference && `Reference: ${String(p.reference)}`,
+      p.reason && `Reason: ${String(p.reason)}`,
+      p.instructions && `Required action: ${String(p.instructions)}`,
+      p.amount && `Amount: ${String(p.amount)} ${String(p.asset || "")}`,
+      p.status && `Status: ${String(p.status)}`,
+      p.direction && `Direction: ${String(p.direction)}`,
+      p.time && `Time: ${String(p.time)}`,
+    ].filter((line): line is string => typeof line === "string");
+    const html = buildSafiPayEmailHtml({
+      badge: event.badge, badgeColor: "#173C37", badgeBg: "#EAF3F0",
+      heading: event.heading, greetingName: params.fullName || "Valued Customer",
+      bodyParagraphs: [event.message],
+      highlightBox: lines.length ? { title: "Details", lines, tone: "neutral" } : undefined,
+      footerNote: "Open the SafiPay app to review this notice. Never share your PIN or password.",
+    });
+    const info = await transport.sendMail({
+      from: `"${fromName}" <${fromEmail}>`,
+      replyTo: "support@safipay.net", to: params.to, subject: `SafiPay | ${event.heading}`, html,
+      text: [`Dear ${params.fullName || "Valued Customer"},`, event.message, ...lines, "Contact support@safipay.net for assistance."].join("\n\n"),
+    });
+    return { sent: true, messageId: info.messageId };
+  } catch (err) {
+    return { sent: false, error: err instanceof Error ? err.message : "SMTP delivery failed" };
+  }
+}

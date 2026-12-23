@@ -1,5 +1,6 @@
 "use client";
 
+import { WalletAdjustment } from "./WalletAdjustment";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
@@ -59,6 +60,12 @@ interface UniqueIpItem {
 }
 
 type AnyRow = Record<string, unknown>;
+const restrictionTopics = [
+  ["TRANSACTION", "Transaction review"], ["IDENTITY", "Identity verification"],
+  ["SECURITY", "Account security"], ["SOURCE_OF_FUNDS", "Source of funds"],
+  ["COMPLIANCE", "Compliance review"], ["OTHER", "Other concern"],
+] as const;
+type TopicDraft = { topic: string; target: string };
 
 interface User360Detail {
   id: string;
@@ -75,6 +82,8 @@ interface User360Detail {
   profile: AnyRow;
   wallets: AnyRow[];
   walletBalances: AnyRow[];
+  walletAssets?: AnyRow[];
+  stripeFunding?: AnyRow[];
   cards: AnyRow[];
   transactions: AnyRow[];
   cardTransactions: AnyRow[];
@@ -127,6 +136,12 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
   const [tab, setTab] = useState<TabKey>("identity");
   const [acting, setActing] = useState(false);
   const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"freeze" | "proof" | null>(null);
+  const [reason, setReason] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [reference, setReference] = useState("");
+  const [topics, setTopics] = useState<TopicDraft[]>([{ topic: "COMPLIANCE", target: "" }]);
+  const [proofs, setProofs] = useState<Array<{ id: string; transaction_reference: string; instructions: string; status: string; viewUrl: string | null }>>([]);
 
   const reloadDetail = useCallback(async (uid: string) => {
     setLoading(true);
@@ -142,6 +157,16 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    fetch(`/api/admin/proof-requests?userId=${encodeURIComponent(userId)}`, { cache: "no-store" })
+      .then(async (res) => { if (!res.ok) throw new Error("Unable to load document requests"); return res.json(); })
+      .then((data) => { if (active) setProofs(data.requests || []); })
+      .catch(() => { if (active) setProofs([]); });
+    return () => { active = false; };
+  }, [userId]);
 
   useEffect(() => {
     if (!userId) return;
@@ -179,24 +204,60 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
 
   const runAction = async (
     action: "FREEZE" | "UNFREEZE" | "APPROVE_KYC" | "REJECT_KYC",
-    reason?: string
+    reason?: string,
+    instructions?: string
   ) => {
     setActing(true);
+    setError(null);
     try {
       const res = await fetch(`/api/admin/users/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, reason }),
+        body: JSON.stringify({ action, reason, instructions,
+          topics: action === "FREEZE" ? topics.map(({ topic, target }) => {
+            const [source, transactionId] = target.split(":");
+            return { topic, source: source || null, transactionId: transactionId || null };
+          }) : undefined }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Action failed");
       await reloadDetail(userId);
+      if (json.warning) setError(json.warning);
       onMutated();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Action failed");
+      return false;
     } finally {
       setActing(false);
     }
+  };
+
+  const submitNotice = async () => {
+    if (!instructions.trim() || (dialog === "freeze" && !reason.trim()) || (dialog === "proof" && !reference.trim())) return;
+    if (dialog === "freeze") {
+      if (await runAction("FREEZE", reason, instructions)) {
+        setDialog(null); setReason(""); setInstructions("");
+      }
+      return;
+    }
+    setActing(true);
+    try {
+      const res = await fetch("/api/admin/proof-requests", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, reference, instructions }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to request document");
+      setProofs((old) => [{ ...data.request, viewUrl: null }, ...old]);
+      setDialog(null); setReference(""); setReason(""); setInstructions("");
+    } catch (e) { setError(e instanceof Error ? e.message : "Request failed"); }
+    finally { setActing(false); }
+  };
+
+  const reviewProof = async (id: string, status: string) => {
+    const res = await fetch("/api/admin/proof-requests", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status }) });
+    const data = await res.json();
+    if (!res.ok) { setError(data.error || "Review failed"); return; }
+    setProofs((old) => old.map((p) => p.id === id ? { ...p, status } : p));
   };
 
   const p = detail?.profile ?? {};
@@ -209,13 +270,105 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
   const isFrozen = Boolean(p.is_blacklisted || p.is_account_frozen);
   const kycStatus = s(p.kyc_status, "UNVERIFIED").toUpperCase();
   const countryCode = s(p.country_residence || p.country_code, "AF").toUpperCase();
-  const totalBalance = (detail?.wallets ?? []).reduce(
+  const legacyBalance = (detail?.wallets ?? []).reduce(
     (sum, w) => sum + n(w.available_balance),
     0
   );
+  const tatumBalance = (detail?.walletAssets ?? []).reduce(
+    (sum, wa) => sum + n(wa.available_balance),
+    0
+  );
+  const ktapBalance = (detail?.cards ?? []).reduce(
+    (sum, c) => sum + n(c.card_balance_usd),
+    0
+  );
+  const totalBalance = legacyBalance + tatumBalance + ktapBalance;
+  const transactionChoices = [
+    ...(detail?.transactions ?? []).map(t => ({ key: `transactions:${s(t.id, "")}`, label: `${s(t.title || t.transaction_type, "Transaction")} · ${s(t.id, "")}` })),
+    ...(detail?.cardTransactions ?? []).map(t => ({ key: `card_transactions:${s(t.id, "")}`, label: `${s(t.merchant_name || t.tx_type, "Card transaction")} · ${s(t.id, "")}` })),
+  ].filter(t => !t.key.endsWith(":"));
+  const validTopics = topics.length > 0 && topics.every(t => t.topic !== "TRANSACTION" || Boolean(t.target)) &&
+    new Set(topics.map(t => `${t.topic}:${t.target}`)).size === topics.length;
+  const updateTopic = (index: number, patch: Partial<TopicDraft>) =>
+    setTopics(old => old.map((t, i) => i === index ? { ...t, ...patch } : t));
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
+      {dialog && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#102e29]/55 p-4 backdrop-blur-sm">
+          <form role="dialog" aria-modal="true" aria-labelledby="restriction-dialog-title"
+            onSubmit={(e) => { e.preventDefault(); void submitNotice(); }}
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-[28px] border border-white/70 bg-[#f7f9f8] shadow-2xl">
+            <div className="border-b border-[#e7d8d4] bg-gradient-to-br from-[#fff0eb] to-white p-6">
+              <div className="mb-4 flex items-start justify-between">
+                <span className="rounded-2xl bg-[#f9ded7] p-3 text-[#a4362c]">
+                  {dialog === "freeze" ? <ShieldAlert size={25} /> : <FileCheck2 size={25} />}
+                </span>
+                <button type="button" aria-label="Close dialog" onClick={() => setDialog(null)}
+                  className="rounded-xl bg-white p-2 text-[#5c706a]"><X size={18}/></button>
+              </div>
+              <p className="text-xs font-bold uppercase tracking-widest text-[#a4362c]">Compliance action</p>
+              <h2 id="restriction-dialog-title" className="mt-1 text-2xl font-extrabold text-[#173c37]">
+                {dialog === "freeze" ? "Freeze account" : "Request transaction document"}
+              </h2>
+              <p className="mt-2 text-sm text-[#5c706a]">
+                {dialog === "freeze" ? "Access will be restricted and eligible cards will be frozen. The customer can submit an appeal." : "Request supporting documentation from the customer."}
+              </p>
+            </div>
+            <div className="space-y-4 p-6">
+              {error && <p role="alert" className="rounded-xl bg-[#fdecec] p-3 text-sm text-[#a4362c]">{error}</p>}
+              {dialog === "freeze" && <div className="space-y-3 rounded-2xl border border-[#efd9d4] bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div><h3 className="font-bold text-[#592b26]">Restriction topics</h3>
+                    <p className="text-xs text-[#5c706a]">Add concerns and link relevant transactions.</p></div>
+                  <button type="button" disabled={topics.length >= 8}
+                    onClick={() => setTopics(old => [...old, { topic: "OTHER", target: "" }])}
+                    className="rounded-lg bg-[#fbe6e1] px-3 py-2 text-xs font-bold text-[#a4362c] disabled:opacity-50">+ Add topic</button>
+                </div>
+                {topics.map((item, index) => <div key={index} className="space-y-2 rounded-xl bg-[#f7f9f8] p-3">
+                  <div className="flex gap-2">
+                    <select aria-label={`Topic ${index + 1}`} value={item.topic}
+                      onChange={e => updateTopic(index, { topic: e.target.value })}
+                      className="min-w-0 flex-1 rounded-lg border border-[#d6e2de] bg-white p-2 text-sm">
+                      {restrictionTopics.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                    </select>
+                    <button type="button" disabled={topics.length === 1} onClick={() => setTopics(old => old.filter((_, i) => i !== index))}
+                      className="px-2 text-xs font-bold text-[#a4362c] disabled:opacity-40">Remove</button>
+                  </div>
+                  <select aria-label={`Linked transaction ${index + 1}`} value={item.target}
+                    onChange={e => updateTopic(index, { target: e.target.value })}
+                    className="w-full rounded-lg border border-[#d6e2de] bg-white p-2 text-sm">
+                    <option value="">{item.topic === "TRANSACTION" ? "Select required transaction" : "No linked transaction"}</option>
+                    {transactionChoices.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
+                  </select>
+                </div>)}
+              </div>}
+              {dialog === "proof" ?
+                <label className="block text-sm font-bold text-[#173c37]">Transaction reference
+                  <input required maxLength={200} value={reference} onChange={(e) => setReference(e.target.value)}
+                    className="mt-2 w-full rounded-xl border border-[#d6e2de] bg-white p-3 font-normal" />
+                </label> :
+                <label className="block text-sm font-bold text-[#173c37]">Reason for restriction
+                  <textarea required maxLength={2000} rows={3} value={reason} onChange={(e) => setReason(e.target.value)}
+                    placeholder="Explain why access is restricted" className="mt-2 w-full rounded-xl border border-[#d6e2de] bg-white p-3 font-normal" />
+                </label>}
+              <label className="block text-sm font-bold text-[#173c37]">Customer instructions
+                <textarea required maxLength={2000} rows={3} value={instructions} onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="Explain what the customer should do next" className="mt-2 w-full rounded-xl border border-[#d6e2de] bg-white p-3 font-normal" />
+              </label>
+              <p className="text-xs text-[#5c706a]">The customer can see these details in SafiPay and by email.</p>
+              <div className="flex justify-end gap-3">
+                <button type="button" onClick={() => { setDialog(null); setReason(""); setInstructions(""); setReference(""); setError(null); }}
+                  className="rounded-xl border border-[#d6e2de] px-4 py-2 font-bold text-[#36534d]">Cancel</button>
+                <button disabled={acting || !instructions.trim() || (dialog === "freeze" ? !reason.trim() || !validTopics : !reference.trim())}
+                  className="rounded-xl bg-[#a4362c] px-4 py-2 font-bold text-white disabled:opacity-50">
+                  {acting ? "Saving…" : dialog === "freeze" ? "Confirm freeze" : "Send request"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
       <button
         type="button"
         aria-label="Close inspector"
@@ -285,12 +438,13 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
             <div className="clay-surface rounded-3xl p-10 text-center text-sm font-semibold text-[#5c706a]">
               Loading complete 360° customer dossier from Supabase...
             </div>
-          ) : error ? (
-            <div className="rounded-2xl border border-[#f5c2c2] bg-[#fdecec] p-4 text-sm font-semibold text-[#c93e3e]">
-              {error}
-            </div>
           ) : detail ? (
             <div className="space-y-5">
+              {error && (
+                <div role="alert" className="rounded-2xl border border-[#f5c2c2] bg-[#fdecec] p-4 text-sm font-semibold text-[#c93e3e]">
+                  {error}
+                </div>
+              )}
               {/* Quick KPI & Admin Controls Row */}
               <div className="grid gap-3 sm:grid-cols-4">
                 <div className="clay-surface rounded-2xl p-3.5">
@@ -321,12 +475,11 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                   <button
                     type="button"
                     disabled={acting}
-                    onClick={() =>
-                      runAction(
-                        isFrozen ? "UNFREEZE" : "FREEZE",
-                        isFrozen ? undefined : "Manual compliance freeze from Admin Console"
-                      )
-                    }
+                    onClick={() => {
+                      setError(null);
+                      if (isFrozen) void runAction("UNFREEZE");
+                      else { setTopics([{ topic: "COMPLIANCE", target: "" }]); setDialog("freeze"); }
+                    }}
                     className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition disabled:opacity-60 ${
                       isFrozen
                         ? "bg-[#e7f7ef] text-[#1c8559]"
@@ -343,6 +496,10 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                       </>
                     )}
                   </button>
+                  <button type="button" disabled={acting} onClick={() => setDialog("proof")}
+                    className="rounded-xl bg-[#e7f2ef] px-3 py-1.5 text-xs font-bold text-[#173c37]">
+                    Request transaction document
+                  </button>
                   {kycStatus !== "APPROVED" && (
                     <button
                       type="button"
@@ -356,6 +513,18 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                 </div>
               </div>
 
+              {proofs.length > 0 && <section className="space-y-3 rounded-2xl bg-white p-4">
+                <h3 className="font-bold text-[#173c37]">Transaction documents</h3>
+                {proofs.map((proof) => <div key={proof.id} className="space-y-2 border-t border-[#e4ece8] pt-3 text-sm">
+                  <p className="font-semibold">{proof.transaction_reference} · {proof.status}</p>
+                  <p>{proof.instructions}</p>
+                  {proof.viewUrl && <a className="text-[#278b78] underline" href={proof.viewUrl} target="_blank" rel="noreferrer">Open document</a>}
+                  {proof.status === "SUBMITTED" && <div className="flex gap-3">
+                    <button onClick={() => void reviewProof(proof.id, "APPROVED")} className="text-[#1c8559] font-bold">Approve</button>
+                    <button onClick={() => void reviewProof(proof.id, "REJECTED")} className="text-[#c93e3e] font-bold">Reject</button>
+                  </div>}
+                </div>)}
+              </section>}
               {/* Tab Switcher */}
               <div className="flex flex-wrap gap-2">
                 {(
@@ -726,6 +895,84 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                 <div className="space-y-4">
                   <div className="clay-surface rounded-[24px] p-5">
                     <h3 className="text-sm font-extrabold text-[#173c37]">
+                      Tatum Crypto Vault &amp; KTAP Card Balances
+                    </h3>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      {(detail.walletAssets ?? []).map((wa, idx) => (
+                        <div key={s(wa.id, `wa_${idx}`)} className="clay-inset rounded-2xl p-4 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-extrabold text-[#173c37]">
+                              Tatum {s(wa.asset_symbol, "USDC")} ({s(wa.network_key, "POLYGON")})
+                            </span>
+                            <span className="rounded-full bg-[#e7f7ef] px-2 py-0.5 text-[10px] font-extrabold text-[#1c8559]">
+                              {s(wa.environment, "mainnet").toUpperCase()}
+                            </span>
+                          </div>
+                          <p className="mt-2 font-mono text-xl font-extrabold text-[#172b28]">
+                            {formatUsd(n(wa.available_balance))}
+                          </p>
+                          <p className="mt-1 text-[11px] text-[#5c706a]">
+                            Pending: {formatUsd(n(wa.pending_balance))} • Reserved: {formatUsd(n(wa.reserved_balance))}
+                          </p>
+                        </div>
+                      ))}
+                      {(detail.cards ?? []).map((c, idx) => (
+                        <div key={s(c.id, `vc_${idx}`)} className="clay-inset rounded-2xl p-4 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-extrabold text-[#173c37]">
+                              KTAP Card •••• {s(c.last4 || c.last_four || s(c.id).slice(-4))}
+                            </span>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${statusPillClasses(s(c.status, "ACTIVE"))}`}>
+                              {s(c.status, "ACTIVE")}
+                            </span>
+                          </div>
+                          <p className="mt-2 font-mono text-xl font-extrabold text-[#172b28]">
+                            {formatUsd(n(c.card_balance_usd))}
+                          </p>
+                          <p className="mt-1 text-[11px] text-[#5c706a]">
+                            KTAP Virtual Card Available Balance
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(detail.stripeFunding ?? []).length > 0 && (
+                    <div className="clay-surface overflow-hidden rounded-[24px]">
+                      <div className="border-b border-[#ebf1ee] px-5 py-3.5">
+                        <h3 className="text-sm font-extrabold text-[#173c37]">
+                          Stripe Payments ({(detail.stripeFunding ?? []).length})
+                        </h3>
+                      </div>
+                      <div className="divide-y divide-[#eef3f1]">
+                        {(detail.stripeFunding ?? []).slice(0, 20).map((sf, idx) => (
+                          <div key={s(sf.id, `sf_${idx}`)} className="flex items-center justify-between px-5 py-3 text-xs">
+                            <div>
+                              <p className="font-extrabold text-[#172b28]">
+                                {s(sf.card_id) === "CRYPTO_VAULT"
+                                  ? `Stripe → Tatum ${s(sf.provider_card, "USDC")} Vault`
+                                  : `Stripe → KTAP Card`}
+                              </p>
+                              <p className="font-mono text-[10.5px] text-[#5c706a]">
+                                {s(sf.intent)} • {formatDateTime(s(sf.created_at, ""))}
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-mono font-extrabold text-[#172b28]">
+                                {formatUsd(n(sf.gross) / 100)}
+                              </p>
+                              <p className="font-mono text-[10.5px] text-[#1c8559]">
+                                Net {formatUsd(n(sf.net) / 100)} • {s(sf.state, "pending").toUpperCase()}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="clay-surface rounded-[24px] p-5">
+                    <h3 className="text-sm font-extrabold text-[#173c37]">
                       Wallets &amp; Balances ({detail.wallets.length})
                     </h3>
                     {detail.wallets.length === 0 ? (
@@ -755,6 +1002,9 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                               Held/Pending: {formatUsd(n(w.withhold_balance))} • Acc:{" "}
                               <span className="font-mono">{s(w.account_number)}</span>
                             </p>
+                            {Boolean(w.adjustment_supported) && String(w.currency_code || w.currency || "").toUpperCase() === "USD" && (
+                              <WalletAdjustment userId={String(userId)} walletId={String(w.id)} onDone={() => { void reloadDetail(String(userId)); onMutated?.(); }} />
+                            )}
                             {Boolean(w.iban) && (
                               <p className="mt-0.5 font-mono text-[11px] text-[#879a93]">
                                 IBAN: {s(w.iban)}
@@ -1045,6 +1295,10 @@ export function UserInspectorDrawer({ userId, onClose, onMutated }: Props) {
                   </div>
                 </div>
               )}
+            </div>
+          ) : error ? (
+            <div role="alert" className="rounded-2xl border border-[#f5c2c2] bg-[#fdecec] p-4 text-sm font-semibold text-[#c93e3e]">
+              {error}
             </div>
           ) : null}
         </div>

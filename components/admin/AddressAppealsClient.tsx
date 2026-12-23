@@ -274,7 +274,48 @@ export function AddressAppealsClient() {
       {/* Appeals Table */}
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.items.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.items.map((item) => (
+                <div
+                  key={`${item.id}_mob`}
+                  onClick={() => {
+                    setSelected(item);
+                    setAdminNotes(item.adminNotes || "");
+                  }}
+                  className="cursor-pointer space-y-2 p-4 active:bg-[#f6fbf9]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-[#172b28]">
+                        {item.user.fullName}
+                      </p>
+                      <p className="truncate font-mono text-[11px] font-bold text-[#278b78]">
+                        {item.user.safiTag ? `@${item.user.safiTag}` : ""} •{" "}
+                        {item.user.email}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${statusPillClasses(item.status)}`}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-[#173c37]">
+                    {item.requestedStreet}, {item.requestedCity},{" "}
+                    {item.requestedCountry}
+                  </p>
+                  <div className="flex items-center justify-between text-[11px] text-[#5c706a]">
+                    <span className="truncate">{item.reason}</span>
+                    <span className="shrink-0 font-extrabold text-[#173c37]">
+                      Inspect →
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[960px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -352,7 +393,8 @@ export function AddressAppealsClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <MapPinHouse className="mx-auto h-10 w-10 text-[#879a93]" />

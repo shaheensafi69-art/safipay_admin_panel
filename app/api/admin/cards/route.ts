@@ -32,6 +32,7 @@ export async function GET(request: NextRequest) {
       profiles,
       usersProfile,
       wallets,
+      walletAssets,
       cardTxs,
       publicTxs,
       auditLogs,
@@ -42,6 +43,7 @@ export async function GET(request: NextRequest) {
       safeSelect("profiles"),
       safeSelect("users_profile"),
       safeSelect("wallets"),
+      safeSelect("wallet_assets"),
       safeSelect("card_transactions", { orderBy: "created_at", limit: 1000 }),
       safeSelect("transactions", { orderBy: "created_at", limit: 1000 }),
       safeSelect("security_audit_logs", { orderBy: "created_at", limit: 1000 }),
@@ -62,6 +64,16 @@ export async function GET(request: NextRequest) {
     for (const w of wallets) {
       const uid = str(w.user_id);
       if (uid) walletMap.set(uid, (walletMap.get(uid) ?? 0) + num(w.available_balance));
+    }
+    const tatumMap = new Map<string, number>();
+    for (const wa of walletAssets) {
+      const uid = str(wa.user_id);
+      if (uid) tatumMap.set(uid, (tatumMap.get(uid) ?? 0) + num(wa.available_balance));
+    }
+    const ktapCardSumMap = new Map<string, number>();
+    for (const vc of virtualCards) {
+      const uid = str(vc.user_id);
+      if (uid) ktapCardSumMap.set(uid, (ktapCardSumMap.get(uid) ?? 0) + num(vc.card_balance_usd));
     }
 
     const netMap = new Map<string, { ip: string; device: string; countryCode: string }>();
@@ -169,6 +181,7 @@ export async function GET(request: NextRequest) {
         cumulative60dVolume: vol60d,
         dailyLimit: num(c.daily_limit || c.spending_limit),
         monthlyLimit: num(c.monthly_limit),
+        cardBalanceUsd: num(c.card_balance_usd),
         accepted60DayPolicy: Boolean(c.accepted_60day_policy ?? true),
         daysSinceActivity,
         atDormancyRisk,
@@ -185,7 +198,12 @@ export async function GET(request: NextRequest) {
           phone: str(prof.phone_number || prof.phone),
           countryCode: str(prof.country_residence || prof.country_code || net?.countryCode || "AF").toUpperCase(),
           kycStatus: str(prof.kyc_status, "UNVERIFIED").toUpperCase(),
-          walletBalanceUsd: walletMap.get(userId) ?? 0,
+          walletBalanceUsd:
+            (walletMap.get(userId) ?? 0) +
+            (tatumMap.get(userId) ?? 0) +
+            (ktapCardSumMap.get(userId) ?? 0),
+          tatumBalanceUsd: tatumMap.get(userId) ?? 0,
+          ktapBalanceUsd: ktapCardSumMap.get(userId) ?? 0,
           latestIp: net?.ip ?? "",
           latestDevice: net?.device ?? "",
         },
@@ -298,12 +316,11 @@ export async function PATCH(request: NextRequest) {
         .eq("id", cardId);
     }
 
-    await supabase.from("notifications").insert({
-      user_id: userId,
-      title: `Virtual Card ${nextStatus}`,
-      message: body.reason?.trim() || `Your Virtual Visa card status was updated to ${nextStatus}.`,
-      type: "CARD_ACTIVITY",
-      is_read: false,
+    await supabase.rpc("enqueue_customer_push_notice", {
+      p_key: `card:${cardId}:${nextStatus}:${now}`,
+      p_user: userId,
+      p_type: "CARD",
+      p_payload: { status: nextStatus, reason: body.reason?.trim() || null },
     });
 
     await supabase.from("audit_logs").insert({
@@ -330,11 +347,22 @@ export async function PATCH(request: NextRequest) {
       reason: body.reason,
       details: [`Card Reference: ${cardId.slice(0, 8)}`],
     });
+    let emailQueued = false;
+    if (!emailRes.sent) {
+      const queued = await supabase.rpc("enqueue_customer_email", {
+        p_key: `card:${cardId}:${nextStatus}:${now}`,
+        p_user: userId,
+        p_type: "CARD",
+        p_payload: { status: nextStatus, reason: body.reason?.trim() || null },
+      });
+      emailQueued = !queued.error;
+    }
 
     return NextResponse.json({
       ok: true,
       nextStatus,
       emailSent: emailRes.sent,
+      emailQueued,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to update card";

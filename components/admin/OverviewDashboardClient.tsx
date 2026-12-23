@@ -224,8 +224,8 @@ export function OverviewDashboardClient() {
               : formatUsd(data?.totals.totalWalletBalanceUsd ?? 0)}
           </p>
           <p className="mt-1.5 text-xs font-semibold text-[#5c706a]">
-            {data?.totals.activeUsersCount ?? 0} Users •{" "}
-            {data?.totals.openCardsCount ?? 0} Open Cards
+            Tatum {formatUsd(data?.totals.totalTatumBalanceUsd ?? 0)} • KTAP{" "}
+            {formatUsd(data?.totals.totalKtapCardBalanceUsd ?? 0)}
           </p>
         </div>
       </section>
@@ -623,7 +623,41 @@ export function OverviewDashboardClient() {
         </div>
 
         {data && data.recentTransactions.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.recentTransactions.map((tx) => (
+                <div key={tx.id} className="space-y-2 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-extrabold text-[#172b28]">
+                        {tx.title}
+                      </p>
+                      <p className="truncate font-mono text-[10.5px] text-[#879a93]">
+                        {tx.userLabel} • {tx.type}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono text-xs font-extrabold text-[#172b28]">
+                        {formatUsd(tx.amountUsd)}
+                      </p>
+                      <span
+                        className={`mt-0.5 inline-flex rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ${statusPillClasses(tx.status)}`}
+                      >
+                        {tx.status}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] text-[#5c706a]">
+                    <span className="rounded-md bg-[#eaf3f0] px-2 py-0.5 font-bold text-[#173c37]">
+                      {tx.direction} • Fee {formatUsd(tx.feeUsd)}
+                    </span>
+                    <span>{formatDateTime(tx.createdAt)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[780px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -673,7 +707,8 @@ export function OverviewDashboardClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="px-6 py-12 text-center">
             <p className="text-sm font-bold text-[#172b28]">

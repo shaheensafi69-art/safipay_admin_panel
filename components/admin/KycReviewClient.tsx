@@ -37,6 +37,7 @@ interface KycSubmissionItem {
   frontKey: string;
   backKey: string;
   selfieKey: string;
+  livenessVideoKey: string;
   proofOfAddressKey: string;
   verificationTier: string;
   rejectionReason: string;
@@ -299,7 +300,45 @@ export function KycReviewClient() {
       {/* KYC Queue Table */}
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.items.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.items.map((item) => (
+                <div
+                  key={`${item.sourceTable}_${item.id}_mob`}
+                  onClick={() => openReviewer(item)}
+                  className="cursor-pointer space-y-2 p-4 active:bg-[#f6fbf9]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-[#172b28]">
+                        {item.user.fullName}{" "}
+                        {item.user.safiTag ? `@${item.user.safiTag}` : ""}
+                      </p>
+                      <p className="truncate text-[11px] text-[#5c706a]">
+                        {item.user.email} • {item.documentType}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${statusPillClasses(item.status)}`}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#5c706a]">
+                    <span className="truncate">
+                      {countryFlagEmoji(item.user.countryResidence)}{" "}
+                      {item.user.nationality || item.user.countryResidence || "—"} •{" "}
+                      {item.documentNumber || "—"}
+                    </span>
+                    <span className="shrink-0 font-extrabold text-[#173c37]">
+                      Review 360° →
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[960px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -392,7 +431,8 @@ export function KycReviewClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <FileCheck2 className="mx-auto h-10 w-10 text-[#879a93]" />
@@ -459,12 +499,13 @@ export function KycReviewClient() {
                   </div>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {[
-                    { label: "Document Front", key: selected.frontKey },
-                    { label: "Document Back", key: selected.backKey },
-                    { label: "Live Selfie", key: selected.selfieKey },
-                    { label: "Proof of Address", key: selected.proofOfAddressKey },
+                    { label: "Document Front", key: selected.frontKey, video: false },
+                    { label: "Document Back", key: selected.backKey, video: false },
+                    { label: "Live Selfie", key: selected.selfieKey, video: false },
+                    { label: "Guided Liveness Video", key: selected.livenessVideoKey, video: true },
+                    { label: "Proof of Address", key: selected.proofOfAddressKey, video: false },
                   ].map((doc) => {
                     const url = docViewUrl(doc.key);
                     return (
@@ -486,7 +527,15 @@ export function KycReviewClient() {
                             </a>
                           )}
                         </div>
-                        {url ? (
+                        {url && doc.video ? (
+                          <video
+                            src={url}
+                            controls
+                            playsInline
+                            className="h-44 w-full rounded-xl bg-[#172b28] object-contain"
+                            aria-label={doc.label}
+                          />
+                        ) : url ? (
                           <button
                             type="button"
                             onClick={() => setZoomUrl(url)}

@@ -35,6 +35,9 @@ interface AdminUserRow {
   pinEnabled: boolean;
   bioLoginEnabled: boolean;
   walletBalanceUsd: number;
+  tatumBalanceUsd?: number;
+  ktapBalanceUsd?: number;
+  legacyWalletUsd?: number;
   cardsCount: number;
   txCount: number;
   txVolumeUsd: number;
@@ -58,6 +61,8 @@ interface UsersResponse {
     pendingKyc: number;
     frozenUsers: number;
     totalCustodyUsd: number;
+    totalTatumUsd?: number;
+    totalKtapUsd?: number;
   };
 }
 
@@ -161,7 +166,8 @@ export function UsersDirectoryClient() {
               : formatUsd(data?.summary.totalCustodyUsd ?? 0)}
           </p>
           <p className="mt-1 text-xs text-[#5c706a]">
-            Combined available USD balances
+            Tatum: {formatUsd(data?.summary.totalTatumUsd ?? 0)} • KTAP:{" "}
+            {formatUsd(data?.summary.totalKtapUsd ?? 0)}
           </p>
         </div>
       </section>
@@ -227,7 +233,81 @@ export function UsersDirectoryClient() {
       {/* Full Users Directory Table */}
       <section className="clay-surface overflow-hidden rounded-[26px]">
         {data && data.users.length > 0 ? (
-          <div className="overflow-x-auto">
+          <>
+            {/* Mobile Card List */}
+            <div className="divide-y divide-[#eef3f1] md:hidden">
+              {data.users.map((u) => (
+                <div
+                  key={u.id}
+                  onClick={() => setSelectedUserId(u.id)}
+                  className={`cursor-pointer space-y-2.5 p-4 transition ${
+                    u.isFrozen ? "bg-[#fff0ed]" : "active:bg-[#f6fbf9]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-extrabold text-white ${
+                          u.isFrozen
+                            ? "bg-gradient-to-br from-[#c94a3c] to-[#862b25]"
+                            : "bg-gradient-to-br from-[#2ea08a] to-[#173c37]"
+                        }`}
+                      >
+                        {u.fullName.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-extrabold text-[#172b28]">
+                            {u.fullName}
+                          </span>
+                          <span>{countryFlagEmoji(u.countryCode)}</span>
+                        </div>
+                        <p className="truncate font-mono text-[11px] font-bold text-[#278b78]">
+                          {u.safiTag ? `@${u.safiTag}` : u.id.slice(0, 8)} •{" "}
+                          {u.email || "—"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono text-sm font-extrabold text-[#172b28]">
+                        {formatUsd(u.walletBalanceUsd)}
+                      </p>
+                      <p className="font-mono text-[10px] text-[#278b78]">
+                        Tatum {formatUsd(u.tatumBalanceUsd ?? 0)} • KTAP {formatUsd(u.ktapBalanceUsd ?? 0)}
+                      </p>
+                      <p className="text-[10.5px] text-[#5c706a]">
+                        {u.cardsCount} cards • {u.txCount} txs
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${statusPillClasses(u.kycStatus)}`}
+                      >
+                        {u.kycStatus}
+                      </span>
+                      {u.isFrozen && (
+                        <span className="rounded-full border border-[#f5c2c2] bg-[#fdecec] px-2.5 py-0.5 text-[10px] font-extrabold text-[#c93e3e]">
+                          FROZEN
+                        </span>
+                      )}
+                      {u.latestDevice && (
+                        <span className="max-w-[150px] truncate rounded-md bg-[#f1f6f4] px-2 py-0.5 text-[10px] font-semibold text-[#5c706a]">
+                          {u.latestDevice}
+                        </span>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-1 font-extrabold text-[#173c37]">
+                      <Eye className="h-3.5 w-3.5" />
+                      Inspect 360°
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[1040px] text-left text-xs">
               <thead className="bg-[#f3f8f6] text-[10.5px] font-extrabold uppercase tracking-wider text-[#879a93]">
                 <tr>
@@ -245,11 +325,11 @@ export function UsersDirectoryClient() {
                   <tr
                     key={u.id}
                     onClick={() => setSelectedUserId(u.id)}
-                    className="cursor-pointer transition hover:bg-[#f6fbf9]"
+                    className={u.isFrozen ? "cursor-pointer bg-[#fff0ed] transition hover:bg-[#ffe4df]" : "cursor-pointer transition hover:bg-[#f6fbf9]"}
                   >
                     <td className="px-5 py-3.5">
                       <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#2ea08a] to-[#173c37] text-xs font-extrabold text-white">
+                        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-extrabold text-white ${u.isFrozen ? "bg-gradient-to-br from-[#c94a3c] to-[#862b25]" : "bg-gradient-to-br from-[#2ea08a] to-[#173c37]"}`}>
                           {u.fullName.slice(0, 2).toUpperCase()}
                         </div>
                         <div>
@@ -317,6 +397,9 @@ export function UsersDirectoryClient() {
                       <p className="font-mono text-sm font-extrabold text-[#172b28]">
                         {formatUsd(u.walletBalanceUsd)}
                       </p>
+                      <p className="font-mono text-[10.5px] text-[#278b78]">
+                        Tatum {formatUsd(u.tatumBalanceUsd ?? 0)} • KTAP {formatUsd(u.ktapBalanceUsd ?? 0)}
+                      </p>
                       <p className="text-[11px] text-[#5c706a]">
                         {u.cardsCount} cards • {u.txCount} txs
                       </p>
@@ -363,7 +446,8 @@ export function UsersDirectoryClient() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="p-12 text-center">
             <p className="text-sm font-bold text-[#172b28]">

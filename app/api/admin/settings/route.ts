@@ -85,9 +85,15 @@ export async function POST(request: NextRequest) {
 
     if (body.action === "TEST_TELEGRAM") {
       const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-      const chatId =
-        body.chatId?.trim() ||
-        (process.env.TELEGRAM_ADMIN_CHAT_IDS || "5195615040").split(",")[0].trim();
+      const recipients = await safeSelect<{ chat_id: string }>("telegram_admin_recipients", {
+        filters: [{ column: "is_active", op: "eq", value: "true" }],
+        limit: 1,
+      });
+      const chatId = body.chatId?.trim() || recipients[0]?.chat_id;
+
+      if (!chatId) {
+        return NextResponse.json({ error: "No active Telegram recipient configured." }, { status: 400 });
+      }
 
       if (!botToken) {
         return NextResponse.json(

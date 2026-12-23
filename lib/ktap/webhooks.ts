@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { sendPushToUser } from "@/lib/push";
 import { KtapPartnerClient, normalizeKtapStatus } from "./client";
 import { recordKtapLedgerEntry } from "./ledger";
 import {
@@ -60,8 +61,15 @@ async function sendInAppNotification(userId: string | null | undefined, title: s
       user_id: userId,
       title,
       body,
-      type: "CARD",
+      type: "CARD_ACTIVITY",
       is_read: false,
+    });
+    await sendPushToUser({
+      userId,
+      title,
+      body,
+      type: "CARD_ACTIVITY",
+      route: "/cards",
     });
   } catch {
     // Non-blocking notification insert
@@ -70,9 +78,16 @@ async function sendInAppNotification(userId: string | null | undefined, title: s
 
 async function sendTelegramPriorityAlert(message: string) {
   const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const chatIdsRaw = (process.env.TELEGRAM_ADMIN_CHAT_IDS || "").trim();
-  if (!token || !chatIdsRaw) return;
-  const chatIds = chatIdsRaw.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!token) return;
+  const { data: recipients, error } = await getSupabaseAdmin()
+    .from("telegram_admin_recipients")
+    .select("chat_id")
+    .eq("is_active", true);
+  if (error) {
+    console.error("Unable to load Telegram alert recipients");
+    return;
+  }
+  const chatIds = [...new Set((recipients || []).map((r) => String(r.chat_id).trim()).filter(Boolean))];
   await Promise.allSettled(
     chatIds.map((chatId) =>
       fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -284,14 +299,27 @@ export async function processVerifiedKtapEvent(envelope: KtapWebhookEnvelope): P
         `${String(data.merchant || "Merchant")} (${String(data.amount ?? 0)} ${String(data.currency || "USD")}) was automatically verified.`
       );
     } else {
+      const merchantLabel = String(data.merchant || "Online Merchant");
+      const amountLabel = formatScaledDecimal(parseDecimalScaled(data.amount ?? 0), 2);
+      const currencyLabel = String(data.currency || "USD");
       await sendInAppNotification(
         userId,
         "Approve 3D Secure Purchase",
-        `Action required: ${String(data.merchant || "Online Merchant")} requested ${String(data.amount ?? 0)} ${String(data.currency || "USD")}. Open SafiPay Cards to approve or decline.`
+        `Action required: ${merchantLabel} requested ${amountLabel} ${currencyLabel}. Open SafiPay Cards to approve or decline.`
       );
-      await sendTelegramPriorityAlert(
-        `[SafiPay 3DS Challenge] Card ${ktapCardId} • Merchant: ${String(data.merchant || "Unknown")} (${String(data.amount ?? 0)} ${String(data.currency || "USD")}) • Challenge code: ${challengeCode}`
-      );
+      if (userId) {
+        await supabase.rpc("enqueue_customer_push_notice", {
+          p_key: `3ds:${envelope.id}`,
+          p_user: userId,
+          p_type: "THREE_DS_CHALLENGE",
+          p_payload: {
+            merchant: merchantLabel,
+            amount: amountLabel,
+            currency: currencyLabel,
+            challengeCode,
+          },
+        }).then(() => undefined, () => undefined);
+      }
     }
     return;
   }
@@ -754,35 +782,104 @@ export async function processVerifiedKtapEvent(envelope: KtapWebhookEnvelope): P
   }
 
   // --------------------------------------------------------------------------
-  // H. deposit.credited / float.low / float.credited
+  // H. deposit.credited (Direct Crypto Deposit to Card) / float.low / float.credited
   // --------------------------------------------------------------------------
-  if (eventType === "deposit.credited") {
+  if (
+    eventType === "deposit.credited" ||
+    eventType === "card.deposit" ||
+    eventType === "card.deposited" ||
+    eventType === "card.crypto_deposit"
+  ) {
     const ownerInfo = await resolveCardOwner(ktapCardId, partnerRef);
-    const creditedScaled = parseDecimalScaled(data.credited_usd ?? data.amount_usd ?? 0);
+    const creditedScaled = parseDecimalScaled(data.credited_usd ?? data.amount_usd ?? data.amount ?? 0);
+    const creditedStr = formatScaledDecimal(creditedScaled, 4);
+    const userId = (ownerInfo.record?.user_id as string | undefined) ?? partnerRef ?? null;
+
     if (ownerInfo.table && ownerInfo.record && creditedScaled > BigInt(0)) {
       const curBal = parseDecimalScaled(ownerInfo.record.card_balance_usd ?? 0);
       await supabase
         .from(ownerInfo.table)
         .update({
           card_balance_usd: formatScaledDecimal(curBal + creditedScaled, 4),
+          ...(ownerInfo.table === "virtual_cards"
+            ? { last_activity_at: new Date().toISOString() }
+            : {}),
           updated_at: new Date().toISOString(),
         })
         .eq("id", ownerInfo.record.id);
     }
+
+    const token = String(data.token ?? data.asset ?? data.currency ?? "USDC").toUpperCase();
+    const network = String(data.network ?? data.chain ?? "CRYPTO").toUpperCase();
+    const rawRef = String(data.deposit_id || data.transaction_id || data.tx_hash || envelope.id);
+    const ktapTxId = rawRef.startsWith("dep_") ? rawRef : `dep_${rawRef}`;
+    const merchantLabel = `Direct Crypto Deposit (${token} • ${network})`;
+
+    if (userId && ownerInfo.table === "virtual_cards" && ownerInfo.record && creditedScaled > BigInt(0)) {
+      await supabase.from("card_transactions").upsert(
+        {
+          card_id: ownerInfo.record.id,
+          ktap_card_id: ktapCardId,
+          user_id: userId,
+          partner_ref: partnerRef,
+          ktap_tx_id: ktapTxId,
+          tx_type: "DEPOSIT",
+          merchant_name: merchantLabel,
+          mcc: "0000",
+          billing_amount_usd: creditedStr,
+          original_amount: formatScaledDecimal(parseDecimalScaled(data.original_amount ?? data.amount ?? creditedStr), 4),
+          original_currency: token,
+          provider_fee_usd: formatScaledDecimal(parseDecimalScaled(data.fee_usd ?? 0), 6),
+          client_fee_usd: "0.000000",
+          safipay_fee_usd: formatScaledDecimal(parseDecimalScaled(data.fee_usd ?? 0), 6),
+          fee_breakdown: data.fee_breakdown || {},
+          status: "SETTLED",
+          is_pending: false,
+          raw_event_id: envelope.id,
+          occurred_at: normalizeWebhookCardTransaction(eventType, data).occurredAt,
+        },
+        { onConflict: "ktap_tx_id" }
+      );
+      const { data: existingPub } = await supabase
+        .from("transactions")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("reference_id", ktapTxId)
+        .limit(1);
+      if (!existingPub || existingPub.length === 0) {
+        await supabase.from("transactions").insert({
+          user_id: userId,
+          title: merchantLabel,
+          category: "CARD_DEPOSIT",
+          amount_usd: Number(formatScaledDecimal(creditedScaled, 2)),
+          fee_usd: 0,
+          is_credit: true,
+          status: "COMPLETED",
+          reference_id: ktapTxId,
+        });
+      }
+    }
+
     await recordKtapLedgerEntry({
-      userId: (ownerInfo.record?.user_id as string | undefined) ?? partnerRef,
+      userId,
       cardId: (ownerInfo.record?.id as string | undefined) ?? null,
       ktapCardId,
       accountCode: "CARD_DIRECT_DEPOSIT",
       entryType: "CREDIT",
       kind: "funding",
-      amountUsd: formatScaledDecimal(creditedScaled, 4),
-      ktapReference: String(data.deposit_id || data.tx_hash || envelope.id),
+      amountUsd: creditedStr,
+      ktapReference: rawRef,
       idempotencyKey: `wh_dep_${envelope.id}`,
-      description: `KTAP deposit.credited ($${formatScaledDecimal(creditedScaled, 4)})`,
+      description: `KTAP ${eventType} ($${creditedStr})`,
       metadata: data,
       providerCreatedAt: envelope.created_at,
     });
+
+    await sendInAppNotification(
+      userId,
+      "Card Crypto Deposit Credited",
+      `$${formatScaledDecimal(creditedScaled, 2)} (${token} on ${network}) was credited directly to your Virtual Visa card.`
+    );
     return;
   }
 
@@ -825,9 +922,10 @@ export async function processVerifiedKtapEvent(envelope: KtapWebhookEnvelope): P
  * the same deduplicating pipeline.
  */
 export async function backfillAndRecoverEvents(
-  client = new KtapPartnerClient(),
+  client?: KtapPartnerClient,
   opts?: { type?: string; since?: string }
 ) {
+  client ??= await KtapPartnerClient.fromRuntimeConfig();
   const supabase = getSupabaseAdmin();
   let page = 1;
   let totalImported = 0;

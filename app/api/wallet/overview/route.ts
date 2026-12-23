@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveCardActor } from "@/lib/ktap/cards";
+import { isKycApproved, resolveCardActor } from "@/lib/ktap/cards";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { TatumGatewayClient, resolveRuntimeTatumConfig } from "@/lib/tatum/client";
 import { ensureUserWalletAssetRow } from "@/lib/tatum/ledger";
@@ -18,6 +18,12 @@ export async function GET(request: NextRequest) {
         : request.nextUrl.searchParams.get("userId") || "";
     if (!userId) {
       return NextResponse.json({ error: "Missing userId" }, { status: 400 });
+    }
+    if (actor.type === "USER" && !(await isKycApproved(actor.userId!))) {
+      return NextResponse.json(
+        { error: "KYC_REQUIRED", message: "KYC approval is required before accessing a crypto wallet." },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     const runtimeCfg = await resolveRuntimeTatumConfig();

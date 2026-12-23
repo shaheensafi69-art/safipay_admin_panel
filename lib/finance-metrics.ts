@@ -30,6 +30,8 @@ export interface OverviewAnalytics {
     totalInboundReceiveUsd: number;
     totalOutboundSendUsd: number;
     totalWalletBalanceUsd: number;
+    totalTatumBalanceUsd: number;
+    totalKtapCardBalanceUsd: number;
     totalPendingBalanceUsd: number;
     activeUsersCount: number;
     verifiedUsersCount: number;
@@ -106,9 +108,11 @@ export function computeOverviewAnalytics(params: {
   usersProfile: AnyRow[];
   wallets: AnyRow[];
   userWallets: AnyRow[];
+  walletAssets?: AnyRow[];
   transactions: AnyRow[];
   cardTransactions: AnyRow[];
   deposits: AnyRow[];
+  stripeFunding?: AnyRow[];
   remittances: AnyRow[];
   paymentRequests: AnyRow[];
   internalTransfers: AnyRow[];
@@ -156,8 +160,10 @@ export function computeOverviewAnalytics(params: {
   const labelForUser = (userId: string) =>
     userMap.get(userId)?.name ?? (userId ? userId.slice(0, 8) : "System");
 
-  // Wallet totals
+  // Wallet, Tatum Vault & KTAP Card totals
   let totalWalletBalanceUsd = 0;
+  let totalTatumBalanceUsd = 0;
+  let totalKtapCardBalanceUsd = 0;
   let totalPendingBalanceUsd = 0;
   for (const w of params.wallets) {
     totalWalletBalanceUsd += num(w.available_balance);
@@ -166,6 +172,14 @@ export function computeOverviewAnalytics(params: {
   for (const w of params.userWallets) {
     totalWalletBalanceUsd += num(w.available_balance);
   }
+  for (const wa of params.walletAssets ?? []) {
+    totalTatumBalanceUsd += num(wa.available_balance);
+    totalPendingBalanceUsd += num(wa.pending_balance) + num(wa.reserved_balance);
+  }
+  for (const vc of params.virtualCards) {
+    totalKtapCardBalanceUsd += num(vc.card_balance_usd);
+  }
+  totalWalletBalanceUsd += totalTatumBalanceUsd + totalKtapCardBalanceUsd;
 
   // Cards counts
   const combinedCards = [
@@ -442,6 +456,46 @@ export function computeOverviewAnalytics(params: {
     });
   }
 
+  // 3b. `stripe_funding` (Apple Pay, Google Pay, PayPal, Card)
+  for (const sf of params.stripeFunding ?? []) {
+    const createdAt = str(sf.created_at);
+    if (!inRange(createdAt, range)) continue;
+    const status = str(sf.state, "PENDING").toUpperCase();
+    const gross = num(sf.gross) / 100;
+    const commission = num(sf.commission) / 100;
+    const stripeFee = num(sf.processing) / 100;
+    const netUsd = num(sf.net) / 100;
+    const uid = str(sf.user_id);
+    const isVault = str(sf.card_id) === "CRYPTO_VAULT";
+    const settled = status === "CREDITED" || status === "TEST_PAID";
+
+    if (settled) {
+      deposits.volumeUsd += gross;
+      deposits.count += 1;
+      deposits.feeUsd += commission;
+      safipayDepositFeesUsd += commission;
+      if (!isVault) {
+        ktapCardFundingVolumeUsd += netUsd;
+      }
+    }
+
+    feed.push({
+      id: `sf_${str(sf.id)}`,
+      sourceTable: "stripe_funding",
+      type: isVault ? "STRIPE_TATUM_VAULT" : "STRIPE_KTAP_CARD",
+      direction: "DEPOSIT",
+      title: isVault
+        ? `Stripe • Tatum ${str(sf.provider_card, "USDC")} Vault`
+        : `Stripe • KTAP Card Top-Up`,
+      userId: uid,
+      userLabel: labelForUser(uid),
+      amountUsd: gross,
+      feeUsd: stripeFee + commission,
+      status,
+      createdAt,
+    });
+  }
+
   // 4. `internal_transfers` (if populated separately from `transactions`)
   for (const tr of params.internalTransfers) {
     const createdAt = str(tr.created_at);
@@ -664,6 +718,8 @@ export function computeOverviewAnalytics(params: {
       totalInboundReceiveUsd,
       totalOutboundSendUsd,
       totalWalletBalanceUsd,
+      totalTatumBalanceUsd,
+      totalKtapCardBalanceUsd,
       totalPendingBalanceUsd,
       activeUsersCount: userMap.size,
       verifiedUsersCount,

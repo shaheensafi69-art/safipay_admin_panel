@@ -50,7 +50,9 @@ export function proxy(request: NextRequest) {
   // (Each enforces its own strict cryptographic signature or Bearer JWT check)
   if (
     pathname === "/login" ||
+    pathname === "/api/stripe-webhook" ||
     pathname.startsWith("/api/admin/auth") ||
+    pathname === "/api/cron/customer-email" ||
     pathname.startsWith("/api/ktap/webhook") ||
     pathname.startsWith("/api/webhooks/tatum") ||
     pathname.startsWith("/_next") ||
