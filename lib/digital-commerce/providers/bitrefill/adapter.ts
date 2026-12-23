@@ -276,15 +276,46 @@ export class BitrefillAdapter implements DigitalProviderAdapter {
     return normalizeProduct(payload, btcUsdRate);
   }
 
-  async lookupPhone(phoneNumberE164: string): Promise<AnyObj | null> {
+  async lookupPhone(phoneNumberE164: string): Promise<{
+    operatorFound: boolean;
+    unsupportedCountry?: boolean;
+    message?: string;
+    data: AnyObj | null;
+  }> {
     const res = await bitrefillRequest<AnyObj>({
       method: "GET",
       path: `/check_phone_number?phone_number=${encodeURIComponent(phoneNumberE164)}`,
     });
-    if (res.status < 200 || res.status >= 300 || !res.data) {
-      throw new Error(`Bitrefill phone lookup failed (HTTP ${res.status})`);
+    if (res.status >= 200 && res.status < 300 && res.data) {
+      const payload = res.data.data;
+      if (
+        res.data.operator_found === false ||
+        Array.isArray(payload) ||
+        !payload ||
+        typeof payload !== "object" ||
+        !(payload as AnyObj).id
+      ) {
+        return {
+          operatorFound: false,
+          message:
+            typeof res.data.message === "string"
+              ? res.data.message
+              : "Operator could not be identified",
+          data: null,
+        };
+      }
+      return { operatorFound: true, data: payload as AnyObj };
     }
-    return (res.data.data as AnyObj | undefined) ?? res.data;
+    const errCode = str(res.data?.error_code);
+    if (res.status >= 400 && res.status < 500 && errCode !== "unauthorized") {
+      return {
+        operatorFound: false,
+        unsupportedCountry: errCode === "unsuported_country" || errCode === "unsupported_country",
+        message: str(res.data?.message, `Lookup unavailable (HTTP ${res.status})`),
+        data: null,
+      };
+    }
+    throw new Error(`Bitrefill phone lookup failed (HTTP ${res.status})`);
   }
 
   async createInvoice(req: CreateInvoiceRequest): Promise<NormalizedProviderInvoice> {
